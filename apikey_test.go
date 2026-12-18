@@ -55,9 +55,12 @@ func doRequest(mw http.Handler, name string, values ...string) *httptest.Respons
 	return rec
 }
 
-func captureLog(mw *hashedAPIKey) *bytes.Buffer {
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
 	var buf bytes.Buffer
-	mw.logger = log.New(&buf, "", 0)
+	old := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(old) })
 	return &buf
 }
 
@@ -176,7 +179,7 @@ func TestMultipleHeaderValuesRejected(t *testing.T) {
 			mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				called = true
 			}))
-			buf := captureLog(mw)
+			buf := captureLog(t)
 
 			rec := doRequest(mw, headerName, tt.values...)
 			if rec.Code != http.StatusUnauthorized {
@@ -197,7 +200,7 @@ func TestTooLargeHeader(t *testing.T) {
 	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		called = true
 	}))
-	buf := captureLog(mw)
+	buf := captureLog(t)
 
 	rec := doRequest(mw, headerName, strings.Repeat("a", maxKeyLength+1))
 	if rec.Code != http.StatusUnauthorized {
@@ -214,7 +217,7 @@ func TestTooLargeHeader(t *testing.T) {
 func TestMaxKeyLengthBoundary(t *testing.T) {
 	key := strings.Repeat("a", maxKeyLength)
 	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true}, nil)
-	buf := captureLog(mw)
+	buf := captureLog(t)
 
 	rec := doRequest(mw, headerName, key)
 	if rec.Code != http.StatusUnauthorized {
@@ -227,7 +230,7 @@ func TestMaxKeyLengthBoundary(t *testing.T) {
 
 func TestDebugLogsUnknownKeyHash(t *testing.T) {
 	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true}, nil)
-	buf := captureLog(mw)
+	buf := captureLog(t)
 
 	rec := doRequest(mw, headerName, keyTwo)
 	if rec.Code != http.StatusUnauthorized {
@@ -246,7 +249,7 @@ func TestDebugLogsUnknownKeyHash(t *testing.T) {
 
 func TestDebugDisabledDoesNotLog(t *testing.T) {
 	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: false}, nil)
-	buf := captureLog(mw)
+	buf := captureLog(t)
 
 	rec := doRequest(mw, headerName, keyTwo)
 	if rec.Code != http.StatusUnauthorized {
@@ -270,7 +273,7 @@ func TestDebugOnlyLogsUnknownKeys(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true}, nil)
-			buf := captureLog(mw)
+			buf := captureLog(t)
 
 			doRequest(mw, headerName, tt.values...)
 			if buf.Len() != 0 {
@@ -282,7 +285,7 @@ func TestDebugOnlyLogsUnknownKeys(t *testing.T) {
 
 func TestDebugResponseReturnsExpectedHash(t *testing.T) {
 	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, DebugResponse: true}, nil)
-	buf := captureLog(mw)
+	buf := captureLog(t)
 
 	rec := doRequest(mw, headerName, keyTwo)
 	if rec.Code != http.StatusUnauthorized {
@@ -305,7 +308,7 @@ func TestDebugResponseReturnsExpectedHash(t *testing.T) {
 
 func TestDebugResponseDisabledByDefault(t *testing.T) {
 	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, nil)
-	buf := captureLog(mw)
+	buf := captureLog(t)
 
 	rec := doRequest(mw, headerName, keyTwo)
 	if rec.Code != http.StatusUnauthorized {
@@ -321,7 +324,7 @@ func TestDebugResponseDisabledByDefault(t *testing.T) {
 
 func TestDebugAndDebugResponseAreIndependent(t *testing.T) {
 	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true, DebugResponse: true}, nil)
-	buf := captureLog(mw)
+	buf := captureLog(t)
 
 	rec := doRequest(mw, headerName, keyTwo)
 	if rec.Code != http.StatusUnauthorized {
@@ -363,7 +366,7 @@ func TestDebugResponseNotReturnedForMalformedHeaders(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true, DebugResponse: true}, nil)
-			buf := captureLog(mw)
+			buf := captureLog(t)
 
 			rec := doRequest(mw, headerName, tt.values...)
 			if rec.Code != http.StatusUnauthorized {

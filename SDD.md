@@ -67,6 +67,8 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
 ## 6. Qualität
 
 - `go test -race ./...`, `go vet ./...` und `gofmt -l .` müssen sauber sein.
+- Der Plugin-Code muss von Yaegi interpretierbar bleiben: `log.Default()`
+  nicht an ein `*log.Logger`-Feld zuweisen, stattdessen `log.Printf` nutzen.
 - Verhalten nur zusammen mit passenden Tests ändern.
 - Dokumentation (`README.md`) bei Verhaltens- oder Konfigurationsänderungen
   aktualisieren.

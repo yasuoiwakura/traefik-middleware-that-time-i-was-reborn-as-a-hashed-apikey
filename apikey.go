@@ -58,7 +58,6 @@ type hashedAPIKey struct {
 	digests       [][sha256.Size]byte
 	debug         bool
 	debugResponse bool
-	logger        *log.Logger
 }
 
 // New validates the configuration and returns the middleware. Invalid
@@ -84,7 +83,6 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 		digests:       digests,
 		debug:         config.Debug,
 		debugResponse: config.DebugResponse,
-		logger:        log.Default(),
 	}, nil
 }
 
@@ -111,7 +109,9 @@ func (h *hashedAPIKey) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	if match != 1 {
 		hash := hashPrefix + hex.EncodeToString(sum[:])
 		if h.debug {
-			h.logger.Printf("WARN Unknown API key SHA256: %s", hex.EncodeToString(sum[:]))
+			// Use the package-level logger: Yaegi (the Traefik plugin
+			// interpreter) cannot assign log.Default() to a *log.Logger field.
+			log.Printf("WARN Unknown API key SHA256: %s", hex.EncodeToString(sum[:]))
 		}
 		if h.debugResponse {
 			rw.Header().Set(responseHashHeader, hash)
