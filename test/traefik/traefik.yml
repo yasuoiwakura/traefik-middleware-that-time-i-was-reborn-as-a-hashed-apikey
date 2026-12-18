@@ -11,6 +11,9 @@ providers:
 
 log:
   level: INFO
+  # Written to a shared volume so the smoke container can assert the exact
+  # debug log lines produced by the plugin (and their absence).
+  filePath: /logs/traefik.log
 
 experimental:
   localPlugins:
