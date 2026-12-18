@@ -1,0 +1,425 @@
+package hashedapikey
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+const (
+	headerName = "X-API-Key"
+	keyOne     = "7xK9mP2qR8vN4wY6aB3cD5eF1gH0jL2z"
+	keyTwo     = "0123456789abcdefghijklmnopqrstuv"
+)
+
+func digest(key string) string {
+	return hashPrefix + hashHex(key)
+}
+
+func hashHex(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}
+
+func newMiddleware(t *testing.T, cfg *Config, next http.Handler) *hashedAPIKey {
+	t.Helper()
+	if next == nil {
+		next = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
+	h, err := New(context.Background(), next, cfg, "test")
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	mw, ok := h.(*hashedAPIKey)
+	if !ok {
+		t.Fatalf("New() returned %T, want *hashedAPIKey", h)
+	}
+	return mw
+}
+
+func doRequest(mw http.Handler, name string, values ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/api/resource", nil)
+	for _, value := range values {
+		req.Header.Add(name, value)
+	}
+	rec := httptest.NewRecorder()
+	mw.ServeHTTP(rec, req)
+	return rec
+}
+
+func captureLog(mw *hashedAPIKey) *bytes.Buffer {
+	var buf bytes.Buffer
+	mw.logger = log.New(&buf, "", 0)
+	return &buf
+}
+
+func TestValidKey(t *testing.T) {
+	called := false
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	rec := doRequest(mw, headerName, keyOne)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	if !called {
+		t.Fatal("next handler was not called")
+	}
+}
+
+func TestHeaderIsForwarded(t *testing.T) {
+	var got string
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get(headerName)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	rec := doRequest(mw, headerName, keyOne)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	if got != keyOne {
+		t.Fatalf("forwarded header = %q, want %q", got, keyOne)
+	}
+}
+
+func TestInvalidKey(t *testing.T) {
+	called := false
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	}))
+
+	rec := doRequest(mw, headerName, keyTwo)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if called {
+		t.Fatal("next handler was called for an invalid key")
+	}
+}
+
+func TestMissingAndEmptyHeader(t *testing.T) {
+	tests := []struct {
+		name   string
+		values []string
+	}{
+		{name: "missing", values: nil},
+		{name: "empty", values: []string{""}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			called := false
+			mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				called = true
+			}))
+
+			rec := doRequest(mw, headerName, tt.values...)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+			}
+			if called {
+				t.Fatal("next handler was called without a valid key")
+			}
+		})
+	}
+}
+
+func TestMultipleConfiguredKeys(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne), digest(keyTwo)}}, nil)
+
+	for _, tt := range []struct {
+		name string
+		key  string
+	}{
+		{name: "first", key: keyOne},
+		{name: "second", key: keyTwo},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := doRequest(mw, headerName, tt.key)
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+			}
+		})
+	}
+}
+
+func TestUnknownKey(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, nil)
+
+	rec := doRequest(mw, headerName, keyTwo)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+}
+
+func TestMultipleHeaderValuesRejected(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		values []string
+	}{
+		{name: "valid and invalid", values: []string{keyOne, keyTwo}},
+		{name: "valid twice", values: []string{keyOne, keyOne}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			called := false
+			mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				called = true
+			}))
+			buf := captureLog(mw)
+
+			rec := doRequest(mw, headerName, tt.values...)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+			}
+			if called {
+				t.Fatal("next handler was called for multiple header values")
+			}
+			if buf.Len() != 0 {
+				t.Fatalf("debug log = %q, want empty", buf.String())
+			}
+		})
+	}
+}
+
+func TestTooLargeHeader(t *testing.T) {
+	called := false
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	}))
+	buf := captureLog(mw)
+
+	rec := doRequest(mw, headerName, strings.Repeat("a", maxKeyLength+1))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if called {
+		t.Fatal("next handler was called for an oversized header")
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("debug log = %q, want empty", buf.String())
+	}
+}
+
+func TestMaxKeyLengthBoundary(t *testing.T) {
+	key := strings.Repeat("a", maxKeyLength)
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true}, nil)
+	buf := captureLog(mw)
+
+	rec := doRequest(mw, headerName, key)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if want := "SHA256: " + hashHex(key); !strings.Contains(buf.String(), want) {
+		t.Fatalf("debug log = %q, want it to contain %q", buf.String(), want)
+	}
+}
+
+func TestDebugLogsUnknownKeyHash(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true}, nil)
+	buf := captureLog(mw)
+
+	rec := doRequest(mw, headerName, keyTwo)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+
+	logs := buf.String()
+	want := "WARN Unknown API key SHA256: " + hashHex(keyTwo)
+	if !strings.Contains(logs, want) {
+		t.Fatalf("debug log = %q, want it to contain %q", logs, want)
+	}
+	if strings.Contains(logs, keyTwo) {
+		t.Fatalf("debug log leaks the plaintext key: %q", logs)
+	}
+}
+
+func TestDebugDisabledDoesNotLog(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: false}, nil)
+	buf := captureLog(mw)
+
+	rec := doRequest(mw, headerName, keyTwo)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("debug log = %q, want empty", buf.String())
+	}
+}
+
+func TestDebugOnlyLogsUnknownKeys(t *testing.T) {
+	tests := []struct {
+		name   string
+		values []string
+	}{
+		{name: "valid key", values: []string{keyOne}},
+		{name: "missing header", values: nil},
+		{name: "empty header", values: []string{""}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true}, nil)
+			buf := captureLog(mw)
+
+			doRequest(mw, headerName, tt.values...)
+			if buf.Len() != 0 {
+				t.Fatalf("debug log = %q, want empty", buf.String())
+			}
+		})
+	}
+}
+
+func TestNewDoesNotLogConfig(t *testing.T) {
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+
+	_, err := New(context.Background(), http.NotFoundHandler(), &Config{
+		Keys:  []string{digest(keyOne)},
+		Debug: true,
+	}, "test")
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("New() logged configuration: %q", buf.String())
+	}
+}
+
+func TestNewRejectsInvalidConfig(t *testing.T) {
+	longHash := hashPrefix + strings.Repeat("a", sha256.Size*2+2)
+	tests := []struct {
+		name    string
+		cfg     *Config
+		wantErr string
+	}{
+		{name: "nil config", cfg: nil, wantErr: "configuration is nil"},
+		{name: "no keys", cfg: &Config{}, wantErr: "at least one key hash"},
+		{name: "empty key", cfg: &Config{Keys: []string{""}}, wantErr: "is empty"},
+		{name: "blank key", cfg: &Config{Keys: []string{"   "}}, wantErr: "is empty"},
+		{name: "plaintext key", cfg: &Config{Keys: []string{keyOne}}, wantErr: "plaintext keys are not accepted"},
+		{name: "wrong prefix", cfg: &Config{Keys: []string{"md5:" + hashHex(keyOne)}}, wantErr: `must start with "sha256:"`},
+		{name: "uppercase prefix", cfg: &Config{Keys: []string{"SHA256:" + hashHex(keyOne)}}, wantErr: `must start with "sha256:"`},
+		{name: "hash only prefix", cfg: &Config{Keys: []string{hashPrefix}}, wantErr: "64 hex characters"},
+		{name: "short hash", cfg: &Config{Keys: []string{hashPrefix + "abcd"}}, wantErr: "64 hex characters"},
+		{name: "long hash", cfg: &Config{Keys: []string{longHash}}, wantErr: "64 hex characters"},
+		{name: "non-hex hash", cfg: &Config{Keys: []string{hashPrefix + strings.Repeat("z", 64)}}, wantErr: "non-hex"},
+		{name: "empty entry in list", cfg: &Config{Keys: []string{digest(keyOne), " "}}, wantErr: "is empty"},
+		{name: "invalid header name", cfg: &Config{HeaderName: "X API Key", Keys: []string{digest(keyOne)}}, wantErr: "headerName"},
+		{name: "colon in header name", cfg: &Config{HeaderName: "X-API-Key:", Keys: []string{digest(keyOne)}}, wantErr: "headerName"},
+		{name: "header injection", cfg: &Config{HeaderName: "X-API-Key\r\nX-Injected", Keys: []string{digest(keyOne)}}, wantErr: "headerName"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := New(context.Background(), http.NotFoundHandler(), tt.cfg, "test")
+			if err == nil {
+				t.Fatalf("New() error = nil, want error containing %q", tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("New() error = %q, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestConfigErrorsDoNotLeakPlaintext(t *testing.T) {
+	const secret = "super-secret-plaintext-key"
+
+	_, err := New(context.Background(), http.NotFoundHandler(), &Config{Keys: []string{secret}}, "test")
+	if err == nil {
+		t.Fatal("New() error = nil, want error")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("New() error leaks the plaintext key: %v", err)
+	}
+}
+
+func TestCreateConfigDefaults(t *testing.T) {
+	cfg := CreateConfig()
+	if cfg.HeaderName != defaultHeaderName {
+		t.Fatalf("HeaderName = %q, want %q", cfg.HeaderName, defaultHeaderName)
+	}
+	if cfg.Debug {
+		t.Fatal("Debug = true, want false")
+	}
+	if len(cfg.Keys) != 0 {
+		t.Fatalf("len(Keys) = %d, want 0", len(cfg.Keys))
+	}
+}
+
+func TestDefaultHeaderName(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, nil)
+
+	rec := doRequest(mw, defaultHeaderName, keyOne)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+}
+
+func TestCustomHeaderName(t *testing.T) {
+	const custom = "X-Custom-Key"
+	mw := newMiddleware(t, &Config{HeaderName: custom, Keys: []string{digest(keyOne)}}, nil)
+
+	if rec := doRequest(mw, custom, keyOne); rec.Code != http.StatusNoContent {
+		t.Fatalf("custom header status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	if rec := doRequest(mw, defaultHeaderName, keyOne); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("default header status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+}
+
+func TestHeaderNameIsCaseInsensitive(t *testing.T) {
+	mw := newMiddleware(t, &Config{HeaderName: "x-api-key", Keys: []string{digest(keyOne)}}, nil)
+
+	rec := doRequest(mw, "X-API-Key", keyOne)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+}
+
+func TestKeyIsCaseSensitive(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, nil)
+
+	rec := doRequest(mw, headerName, strings.ToUpper(keyOne))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+}
+
+func TestUppercaseHexIsAccepted(t *testing.T) {
+	cfg := &Config{Keys: []string{hashPrefix + strings.ToUpper(hashHex(keyOne))}}
+	mw := newMiddleware(t, cfg, nil)
+
+	rec := doRequest(mw, headerName, keyOne)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+}
+
+func TestUnauthorizedResponse(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, nil)
+
+	rec := doRequest(mw, headerName, keyTwo)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if body := rec.Body.String(); body != "Unauthorized\n" {
+		t.Fatalf("body = %q, want %q", body, "Unauthorized\n")
+	}
+	if strings.Contains(rec.Body.String(), keyTwo) {
+		t.Fatal("response body leaks the plaintext key")
+	}
+}

@@ -1,0 +1,25 @@
+# Example dynamic configuration for the Traefik file provider.
+# The matching static plugin declaration is in traefik.yml.
+http:
+  middlewares:
+    hashed-apikey-auth:
+      plugin:
+        hashedapikey:
+          headerName: X-API-Key
+          debug: false
+          keys:
+            # Example hash only. Replace it with the hash of your own key.
+            - "sha256:8d9351ba802199f44187dbbb7d5c7e75ffdda7297b1a0708abc4a82023a8a4f4"
+
+  routers:
+    api:
+      rule: Host(`api.example.com`)
+      middlewares:
+        - hashed-apikey-auth
+      service: api
+
+  services:
+    api:
+      loadBalancer:
+        servers:
+          - url: http://api:8080

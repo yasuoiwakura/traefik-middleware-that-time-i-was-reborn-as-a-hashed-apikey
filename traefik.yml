@@ -1,0 +1,7 @@
+# Example static configuration for Traefik.
+# Merge this into your Traefik static configuration and pin a release tag.
+experimental:
+  plugins:
+    hashedapikey:
+      moduleName: github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey
+      version: v0.1.0
