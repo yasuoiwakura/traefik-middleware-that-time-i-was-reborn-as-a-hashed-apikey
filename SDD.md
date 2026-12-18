@@ -69,7 +69,8 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
 
 - `go test -race ./...`, `go vet ./...` und `gofmt -l .` müssen sauber sein.
 - Der Plugin-Code muss von Yaegi interpretierbar bleiben: `log.Default()`
-  nicht an ein `*log.Logger`-Feld zuweisen, stattdessen `log.Printf` nutzen.
+  nicht an ein `*log.Logger`-Feld zuweisen (stattdessen `log.Printf`), und
+  tagless `switch` mit Multi-Case-Ausdrücken vermeiden (einfache `if` nutzen).
 - Der Docker-Compose-Smoke-Test (`compose.test.yml`, `test/`) muss bei
   Plugin-/Konfigurationsänderungen mitgepflegt werden.
 - Verhalten nur zusammen mit passenden Tests ändern.
