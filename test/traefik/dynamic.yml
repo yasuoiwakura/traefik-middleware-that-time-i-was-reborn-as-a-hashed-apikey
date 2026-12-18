@@ -1,0 +1,40 @@
+# Dynamic configuration for the Docker Compose integration test.
+# The plaintext test key "test-key" is public and only used by test/smoke.sh.
+http:
+  middlewares:
+    hashed-apikey-strict:
+      plugin:
+        hashedapikey:
+          headerName: X-API-Key
+          keys:
+            # sha256("test-key")
+            - "sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
+
+    hashed-apikey-debug:
+      plugin:
+        hashedapikey:
+          headerName: X-API-Key
+          debug: true
+          debugResponse: true
+          keys:
+            # sha256("test-key")
+            - "sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
+
+  routers:
+    api-strict:
+      rule: PathPrefix(`/strict`)
+      middlewares:
+        - hashed-apikey-strict
+      service: whoami
+
+    api-debug:
+      rule: PathPrefix(`/debug`)
+      middlewares:
+        - hashed-apikey-debug
+      service: whoami
+
+  services:
+    whoami:
+      loadBalancer:
+        servers:
+          - url: http://whoami:80

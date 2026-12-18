@@ -97,6 +97,19 @@ http:
 
 Ready-to-adapt examples are in [`traefik.yml`](traefik.yml) (static) and [`dynamic.yml`](dynamic.yml) (dynamic). A combined standard Kubernetes `Ingress` + `Middleware` example is in [`kubernetes.yml`](kubernetes.yml).
 
+### Local plugin mode (without the Plugin Catalog)
+
+If Traefik reports `404 Unknown plugin`, the repository is not in the Traefik Plugin Catalog yet. To run the current source without the catalog, use `localPlugins` instead of `plugins`:
+
+```yaml
+experimental:
+  localPlugins:
+    hashedapikey:
+      moduleName: github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey
+```
+
+Place the source at `./plugins-local/src/github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey` relative to the Traefik working directory. Do not list the same plugin under `experimental.plugins` at the same time. The dynamic configuration is unchanged. The Docker Compose test setup below mounts this repository this way.
+
 ### Kubernetes CRD
 
 Traefik v3 uses `traefik.io/v1alpha1` (Traefik v2 uses `traefik.containo.us/v1alpha1`):
@@ -376,6 +389,31 @@ gofmt -l .
 The plugin has no external Go dependencies.
 
 The test suite covers valid and invalid keys, missing and empty headers, multiple configured keys, unknown keys, malformed hashes, wrong prefixes, oversized headers, repeated headers, custom header names, uppercase hex, and debug logging and debug response headers on and off.
+
+### Docker Compose integration test
+
+[`compose.test.yml`](compose.test.yml) starts Traefik v3.8.3 and `traefik/whoami` with this repository mounted read-only as a local plugin at `/plugins-local/src/github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey`. It tests the current working tree directly; no clone or catalog entry is needed.
+
+Run the automated smoke tests:
+
+```sh
+docker compose -f compose.test.yml up --abort-on-container-exit --exit-code-from smoke
+docker compose -f compose.test.yml down
+```
+
+`test/smoke.sh` runs in a `curl` container and checks `/strict` (`debug` and `debugResponse` off) and `/debug` (both on) with missing, valid, unknown, empty, and repeated headers. The public test key `test-key` (`sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef`) is defined in `test/traefik/dynamic.yml`; do not use it anywhere else.
+
+For manual testing, keep the stack running:
+
+```sh
+docker compose -f compose.test.yml up -d traefik whoami
+curl -i -H 'X-API-Key: test-key' http://localhost:8088/strict
+curl -i -H 'X-API-Key: wrong-key' http://localhost:8088/debug
+docker compose -f compose.test.yml logs traefik
+docker compose -f compose.test.yml down
+```
+
+An unknown key on `/debug` returns `401`, sets `X-API-Key-SHA256: sha256:5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806` (the hash of `wrong-key`), and logs `WARN Unknown API key SHA256: 5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806`.
 
 ## Attribution
 

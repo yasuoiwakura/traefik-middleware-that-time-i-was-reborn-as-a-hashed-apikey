@@ -16,6 +16,7 @@ Konfiguration noch in Logs oder Fehlerantworten gespeichert.
 - `apikey_test.go` – Unit-Tests
 - `.traefik.yml` – Plugin-Metadaten für Traefik
 - `traefik.yml`, `dynamic.yml`, `kubernetes.yml` – Beispielkonfigurationen
+- `compose.test.yml`, `test/` – Docker-Compose-Smoke-Test mit lokalem Plugin-Mount
 - `README.md` – Benutzerdokumentation
 - `THIRD_PARTY_NOTICES.md`, `LICENSE` – Lizenzhinweise
 
@@ -69,6 +70,8 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
 - `go test -race ./...`, `go vet ./...` und `gofmt -l .` müssen sauber sein.
 - Der Plugin-Code muss von Yaegi interpretierbar bleiben: `log.Default()`
   nicht an ein `*log.Logger`-Feld zuweisen, stattdessen `log.Printf` nutzen.
+- Der Docker-Compose-Smoke-Test (`compose.test.yml`, `test/`) muss bei
+  Plugin-/Konfigurationsänderungen mitgepflegt werden.
 - Verhalten nur zusammen mit passenden Tests ändern.
 - Dokumentation (`README.md`) bei Verhaltens- oder Konfigurationsänderungen
   aktualisieren.

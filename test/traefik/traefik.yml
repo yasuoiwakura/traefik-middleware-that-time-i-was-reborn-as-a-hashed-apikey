@@ -1,0 +1,18 @@
+# Static configuration for the local Docker Compose integration test.
+# The plugin source is mounted from the repository root, so neither the
+# plugin catalog nor a release download is involved.
+entryPoints:
+  web:
+    address: ":80"
+
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yml
+
+log:
+  level: INFO
+
+experimental:
+  localPlugins:
+    hashedapikey:
+      moduleName: github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey
