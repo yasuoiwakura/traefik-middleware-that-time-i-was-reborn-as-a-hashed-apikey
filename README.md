@@ -401,7 +401,16 @@ docker compose -f compose.test.yml up --abort-on-container-exit --exit-code-from
 docker compose -f compose.test.yml down
 ```
 
-`test/smoke.sh` runs in a `curl` container and checks `/strict` (`debug` and `debugResponse` off) and `/debug` (both on) with missing, valid, unknown, empty, and repeated headers. The public test key `test-key` (`sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef`) is defined in `test/traefik/dynamic.yml`; do not use it anywhere else.
+`test/smoke.sh` runs in a `curl` container against four routers, one per combination of `debug` and `debugResponse`:
+
+| Router | `debug` | `debugResponse` |
+| --- | --- | --- |
+| `/strict` | off | off |
+| `/debug` | on | off |
+| `/response` | off | on |
+| `/both` | on | on |
+
+For every router it checks an unknown key (exact `X-API-Key-SHA256` header and log line present exactly when the matching option is enabled), a valid key (200, header forwarded, no hash header, no log), and malformed headers (missing, empty, repeated, oversized: generic 401, no hash header, no log). It also checks that the Traefik log never contains plaintext keys or the valid key's hash. The public test key `test-key` (`sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef`) is defined in `test/traefik/dynamic.yml`; do not use it anywhere else.
 
 For manual testing, keep the stack running:
 
@@ -409,11 +418,11 @@ For manual testing, keep the stack running:
 docker compose -f compose.test.yml up -d traefik whoami
 curl -i -H 'X-API-Key: test-key' http://localhost:8088/strict
 curl -i -H 'X-API-Key: wrong-key' http://localhost:8088/debug
-docker compose -f compose.test.yml logs traefik
+docker compose -f compose.test.yml exec traefik cat /logs/traefik.log
 docker compose -f compose.test.yml down
 ```
 
-An unknown key on `/debug` returns `401`, sets `X-API-Key-SHA256: sha256:5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806` (the hash of `wrong-key`), and logs `WARN Unknown API key SHA256: 5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806`.
+An unknown key on `/debug` returns `401`, sets no hash header (because `debugResponse` is off there), and logs `WARN Unknown API key SHA256: 5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806` (visible via the shared `/logs` volume, the Traefik log file). The same key on `/both` additionally returns `X-API-Key-SHA256: sha256:5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806`.
 
 ## Attribution
 

@@ -13,6 +13,7 @@ services:
       - ./test/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./test/traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
       - ./:/plugins-local/src/github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey:ro
+      - traefik-logs:/logs
     ports:
       - "127.0.0.1:8088:80"
     depends_on:
@@ -27,6 +28,11 @@ services:
       - traefik
     volumes:
       - ./test/smoke.sh:/smoke.sh:ro
+      - traefik-logs:/logs:ro
     entrypoint: ["/bin/sh", "/smoke.sh"]
     environment:
       BASE_URL: http://traefik
+      LOG_FILE: /logs/traefik.log
+
+volumes:
+  traefik-logs:

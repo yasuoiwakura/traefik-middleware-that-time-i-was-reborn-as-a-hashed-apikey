@@ -72,7 +72,9 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
   nicht an ein `*log.Logger`-Feld zuweisen (stattdessen `log.Printf`), und
   tagless `switch` mit Multi-Case-Ausdrücken vermeiden (einfache `if` nutzen).
 - Der Docker-Compose-Smoke-Test (`compose.test.yml`, `test/`) muss bei
-  Plugin-/Konfigurationsänderungen mitgepflegt werden.
+  Plugin-/Konfigurationsänderungen mitgepflegt werden und alle vier
+  Kombinationen von `debug`/`debugResponse` inklusive Header- und
+  Log-Präsenz/-Abwesenheit sowie Klartext-Leak-Freiheit prüfen.
 - Verhalten nur zusammen mit passenden Tests ändern.
 - Dokumentation (`README.md`) bei Verhaltens- oder Konfigurationsänderungen
   aktualisieren.

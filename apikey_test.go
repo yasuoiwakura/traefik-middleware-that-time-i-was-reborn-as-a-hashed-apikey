@@ -322,6 +322,103 @@ func TestDebugResponseDisabledByDefault(t *testing.T) {
 	}
 }
 
+func TestDebugCombinationMatrixUnknownKey(t *testing.T) {
+	combinations := []struct {
+		name          string
+		debug         bool
+		debugResponse bool
+	}{
+		{name: "off/off", debug: false, debugResponse: false},
+		{name: "debug only", debug: true, debugResponse: false},
+		{name: "response only", debug: false, debugResponse: true},
+		{name: "both", debug: true, debugResponse: true},
+	}
+
+	for _, tt := range combinations {
+		t.Run(tt.name, func(t *testing.T) {
+			mw := newMiddleware(t, &Config{
+				Keys:          []string{digest(keyOne)},
+				Debug:         tt.debug,
+				DebugResponse: tt.debugResponse,
+			}, nil)
+			buf := captureLog(t)
+
+			rec := doRequest(mw, headerName, keyTwo)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+			}
+			if body := rec.Body.String(); body != "Unauthorized\n" {
+				t.Fatalf("body = %q, want %q", body, "Unauthorized\n")
+			}
+
+			gotHeader := rec.Header().Get(responseHashHeader)
+			if tt.debugResponse {
+				if want := digest(keyTwo); gotHeader != want {
+					t.Fatalf("response header %s = %q, want %q", responseHashHeader, gotHeader, want)
+				}
+				if strings.Contains(gotHeader, keyTwo) {
+					t.Fatalf("response header leaks the plaintext key: %q", gotHeader)
+				}
+			} else if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+			}
+
+			logs := buf.String()
+			if tt.debug {
+				want := "WARN Unknown API key SHA256: " + hashHex(keyTwo)
+				if !strings.Contains(logs, want) {
+					t.Fatalf("debug log = %q, want it to contain %q", logs, want)
+				}
+				if strings.Contains(logs, keyTwo) {
+					t.Fatalf("debug log leaks the plaintext key: %q", logs)
+				}
+			} else if logs != "" {
+				t.Fatalf("debug log = %q, want empty", logs)
+			}
+		})
+	}
+}
+
+func TestDebugCombinationMatrixValidKey(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		debug         bool
+		debugResponse bool
+	}{
+		{name: "off/off", debug: false, debugResponse: false},
+		{name: "debug only", debug: true, debugResponse: false},
+		{name: "response only", debug: false, debugResponse: true},
+		{name: "both", debug: true, debugResponse: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			nextCalled := false
+			mw := newMiddleware(t, &Config{
+				Keys:          []string{digest(keyOne)},
+				Debug:         tt.debug,
+				DebugResponse: tt.debugResponse,
+			}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				nextCalled = true
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			buf := captureLog(t)
+
+			rec := doRequest(mw, headerName, keyOne)
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+			}
+			if !nextCalled {
+				t.Fatal("next handler was not called for a valid key")
+			}
+			if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+			}
+			if logs := buf.String(); logs != "" {
+				t.Fatalf("debug log = %q, want empty", logs)
+			}
+		})
+	}
+}
+
 func TestDebugAndDebugResponseAreIndependent(t *testing.T) {
 	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true, DebugResponse: true}, nil)
 	buf := captureLog(t)
