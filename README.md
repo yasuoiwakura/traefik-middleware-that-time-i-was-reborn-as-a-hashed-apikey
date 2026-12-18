@@ -62,7 +62,7 @@ experimental:
   plugins:
     hashedapikey:
       moduleName: github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey
-      version: v0.1.0
+      version: v0.1.1
 ```
 
 Pin a release tag. Traefik downloads and builds the plugin on startup.
@@ -95,7 +95,7 @@ http:
           - url: http://api:8080
 ```
 
-Ready-to-adapt examples are in [`traefik.yml`](traefik.yml) (static) and [`dynamic.yml`](dynamic.yml) (dynamic).
+Ready-to-adapt examples are in [`traefik.yml`](traefik.yml) (static) and [`dynamic.yml`](dynamic.yml) (dynamic). A combined standard Kubernetes `Ingress` + `Middleware` example is in [`kubernetes.yml`](kubernetes.yml).
 
 ### Kubernetes CRD
 
@@ -142,8 +142,11 @@ spec:
 | `headerName` | string | `X-API-Key` | no | Header that carries the API key. Header names are case-insensitive. |
 | `keys` | list of strings | — | yes | Accepted hashes in the form `sha256:<64 hex characters>`. At least one is required. |
 | `debug` | bool | `false` | no | Log the SHA-256 hash of an unknown key. The plaintext key is never logged. |
+| `debugResponse` | bool | `false` | no | Return the SHA-256 hash of an unknown key in the `X-API-Key-SHA256` response header, as `sha256:<64 hex characters>`. |
 
 The hash prefix is lowercase `sha256:`. The 64 hex characters may be lowercase or uppercase. Plaintext keys, other prefixes, truncated hashes, and malformed hex fail at startup. Keys are case-sensitive exact strings; `Key` and `key` are different keys.
+
+`debug` and `debugResponse` are independent onboarding aids and both default to `false`. Leave both disabled in production; see [Debug mode](#debug-mode).
 
 The middleware rejects a key header longer than **512 bytes**. Real keys are 32 characters by default, so the limit is generous. Traefik's own HTTP header limits still apply.
 
@@ -170,6 +173,14 @@ Unauthorized
 ```
 
 The error response deliberately does not say which check failed.
+
+When `debugResponse: true` and the key is unknown (not missing, empty, repeated, or oversized), the same `401` response also carries the hash of the submitted key:
+
+```http
+X-API-Key-SHA256: sha256:ba4cdb383331d73c4ec7326630e65476f7a964591d84a12b464a4081faaacd56
+```
+
+The value is exactly the form accepted in `keys`. The body stays `Unauthorized`.
 
 ## Generating an API key
 
@@ -283,7 +294,14 @@ Because every key is just a hash in a list, there is no key ID. If several clien
 
 ## Debug mode
 
-Debug mode helps onboarding a new client without ever seeing the key in the logs:
+Two independent options help onboard a new client without ever seeing the plaintext key:
+
+| Option | On an unknown key |
+| :--- | :--- |
+| `debug: true` | Logs `WARN Unknown API key SHA256: <hex>` on the server. |
+| `debugResponse: true` | Sets the response header `X-API-Key-SHA256: sha256:<hex>`. |
+
+Enable either, both, or neither:
 
 ```yaml
 http:
@@ -293,19 +311,30 @@ http:
         hashedapikey:
           headerName: X-API-Key
           debug: true
+          debugResponse: true
           keys:
             - "sha256:..."
 ```
 
-When an unknown key arrives, the middleware logs its computed hash:
+With both enabled, an unknown key produces a response whose body stays generic and whose header carries the hash in config format:
 
-```text
-WARN Unknown API key SHA256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```http
+HTTP/1.1 401 Unauthorized
+Content-Type: text/plain; charset=utf-8
+X-API-Key-SHA256: sha256:ba4cdb383331d73c4ec7326630e65476f7a964591d84a12b464a4081faaacd56
+
+Unauthorized
 ```
 
-Copy that hash into `keys`, deploy, and the client is authorized.
+And a log line on the server:
 
-Debug mode logs **only** unknown, non-empty, non-oversized keys. It never logs the plaintext key, and it does not log valid keys or missing headers. Disable it in production: the hash is not a secret in the same sense as the key, but it still creates a correlation signal in your logs.
+```text
+WARN Unknown API key SHA256: ba4cdb383331d73c4ec7326630e65476f7a964591d84a12b464a4081faaacd56
+```
+
+Copy the value of `X-API-Key-SHA256` (or the hash from the log) into `keys`, deploy, and the client is authorized. The header value is exactly what `keys` expects, including the `sha256:` prefix. Clients that do not know the header can ignore it.
+
+Both options apply **only** to an unknown, non-empty, non-oversized key in a single header. They never fire for valid keys, missing headers, empty headers, repeated headers, or oversized headers. They never expose the plaintext key or any configured hash. Disable them in production: the hash of a caller's own key is not a secret to that caller, but it creates a correlation signal in logs and proxies.
 
 ## Security model and limitations
 
@@ -331,7 +360,8 @@ This middleware is intentionally small. Understand what it does and does not pro
 - **The header is forwarded to the backend.** If the backend or an intermediate proxy logs headers, the plaintext key may end up in those logs. Traefik access logs do not include request headers by default, but check your configuration. Do not put API keys in URLs or query strings.
 - **The hash list is visible to anyone who can read the configuration.** Treat the repository and the Traefik configuration as sensitive. A hash does not reveal a high-entropy key, but it does reveal that a key exists.
 - **Git history is forever.** If a plaintext key was ever committed, rotate it; deleting it from the current file does not remove it from history. Hashes in history are harmless for high-entropy keys, but the key itself is not.
-- **Debug mode is for onboarding.** It intentionally logs the hash of unknown keys. Turn it off when you are done.
+- **Debug mode is for onboarding.** `debug` intentionally logs and `debugResponse` intentionally returns the hash of unknown keys. Turn both off when you are done.
+- **Debug responses change the uniform 401.** With `debugResponse: true`, an unknown key gets its own SHA-256 hash in the `X-API-Key-SHA256` header. That hash is computable by the caller anyway, but proxies, caches, or access logs may record the header. It also makes an unknown-key rejection distinguishable from a malformed-header rejection.
 
 If you need user accounts, scopes, short-lived tokens, or a central authorization service, this is the wrong tool. That is the point.
 
@@ -345,7 +375,7 @@ gofmt -l .
 
 The plugin has no external Go dependencies.
 
-The test suite covers valid and invalid keys, missing and empty headers, multiple configured keys, unknown keys, malformed hashes, wrong prefixes, oversized headers, repeated headers, custom header names, uppercase hex, and debug logging on and off.
+The test suite covers valid and invalid keys, missing and empty headers, multiple configured keys, unknown keys, malformed hashes, wrong prefixes, oversized headers, repeated headers, custom header names, uppercase hex, and debug logging and debug response headers on and off.
 
 ## Attribution
 

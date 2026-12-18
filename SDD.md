@@ -15,7 +15,7 @@ Konfiguration noch in Logs oder Fehlerantworten gespeichert.
 - `apikey.go` – gesamte Middleware (Paket `hashedapikey`)
 - `apikey_test.go` – Unit-Tests
 - `.traefik.yml` – Plugin-Metadaten für Traefik
-- `traefik.yml`, `dynamic.yml` – Beispielkonfigurationen
+- `traefik.yml`, `dynamic.yml`, `kubernetes.yml` – Beispielkonfigurationen
 - `README.md` – Benutzerdokumentation
 - `THIRD_PARTY_NOTICES.md`, `LICENSE` – Lizenzhinweise
 
@@ -35,6 +35,9 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
    weitergeleitet; der Header bleibt erhalten.
 5. Bei `debug: true` wird nur bei einem unbekannten, nicht-leeren und nicht zu
    langen Key der Hash geloggt. Der Klartext-Key wird nie geloggt.
+6. Bei `debugResponse: true` wird nur im selben Fall zusätzlich der Response-
+   Header `X-API-Key-SHA256` mit dem Wert `sha256:<64 Hex-Zeichen>` gesetzt.
+   Der Body bleibt der generische `401`-Fehler.
 
 ## 4. Konfiguration
 
@@ -43,6 +46,7 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
 | `headerName` | string | `X-API-Key` | Gültiger HTTP-Token; leer/Whitespace fällt auf Default zurück |
 | `keys` | []string | – | Pflicht, mindestens ein Eintrag; Format `sha256:<64 Hex-Zeichen>` |
 | `debug` | bool | `false` | Nur für Onboarding, nicht für Produktion |
+| `debugResponse` | bool | `false` | Hash unbekannter Keys im Header `X-API-Key-SHA256`; nur für Onboarding |
 
 - Präfix muss exakt kleingeschrieben `sha256:` sein.
 - Hex-Zeichen dürfen groß oder klein sein.
@@ -52,7 +56,10 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
 ## 5. Sicherheitsinvarianten
 
 - Keine Klartext-Keys in Konfiguration, Logs, Fehlermeldungen oder Responses.
-- Alle Ablehnungen liefern denselben generischen `401`-Fehler.
+- Alle Ablehnungen liefern denselben generischen `401`-Body. Nur bei
+  `debugResponse: true` und unbekanntem Key wird zusätzlich der Hash-Header
+  gesetzt; er enthält den Hash des vom Client gesendeten Keys, nie einen
+  konfigurierten Hash oder Klartext-Key.
 - SHA-256 dient nur als Verifier für zufällige, hoch-entropische Keys.
 - TLS, Rate-Limiting, Key-Rotation und Replay-Schutz liegen außerhalb der
   Middleware (siehe `README.md`).

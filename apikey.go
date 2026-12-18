@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	defaultHeaderName = "X-API-Key"
-	hashPrefix        = "sha256:"
+	defaultHeaderName  = "X-API-Key"
+	responseHashHeader = "X-API-Key-SHA256"
+	hashPrefix         = "sha256:"
 
 	// maxKeyLength bounds the header value before it is hashed. Real keys are
 	// short (32 characters by default); anything larger is rejected as abuse.
@@ -37,6 +38,11 @@ type Config struct {
 	// Debug logs the SHA-256 hash of an unknown key. The key itself is never
 	// logged. Keep this disabled in production.
 	Debug bool `json:"debug,omitempty"`
+
+	// DebugResponse returns the SHA-256 hash of an unknown key in the response
+	// header X-API-Key-SHA256, in the same "sha256:<hex>" form accepted in Keys.
+	// Keep this disabled in production.
+	DebugResponse bool `json:"debugResponse,omitempty"`
 }
 
 // CreateConfig returns the default configuration.
@@ -47,11 +53,12 @@ func CreateConfig() *Config {
 }
 
 type hashedAPIKey struct {
-	next       http.Handler
-	headerName string
-	digests    [][sha256.Size]byte
-	debug      bool
-	logger     *log.Logger
+	next          http.Handler
+	headerName    string
+	digests       [][sha256.Size]byte
+	debug         bool
+	debugResponse bool
+	logger        *log.Logger
 }
 
 // New validates the configuration and returns the middleware. Invalid
@@ -72,11 +79,12 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 	}
 
 	return &hashedAPIKey{
-		next:       next,
-		headerName: headerName,
-		digests:    digests,
-		debug:      config.Debug,
-		logger:     log.Default(),
+		next:          next,
+		headerName:    headerName,
+		digests:       digests,
+		debug:         config.Debug,
+		debugResponse: config.DebugResponse,
+		logger:        log.Default(),
 	}, nil
 }
 
@@ -101,8 +109,12 @@ func (h *hashedAPIKey) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	}
 
 	if match != 1 {
+		hash := hashPrefix + hex.EncodeToString(sum[:])
 		if h.debug {
 			h.logger.Printf("WARN Unknown API key SHA256: %s", hex.EncodeToString(sum[:]))
+		}
+		if h.debugResponse {
+			rw.Header().Set(responseHashHeader, hash)
 		}
 		unauthorized(rw)
 		return

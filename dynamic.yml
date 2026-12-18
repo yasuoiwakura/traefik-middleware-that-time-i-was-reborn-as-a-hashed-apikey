@@ -10,7 +10,8 @@ http:
           keys:
             # Example hash only. Replace it with the hash of your own key.
             - "sha256:8d9351ba802199f44187dbbb7d5c7e75ffdda7297b1a0708abc4a82023a8a4f4"
-
+            # # auf dem Client
+            # KEY=$(head -c 512 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c 32); printf 'Key (sicher an den Client übergeben): %s\n' "$KEY"; printf 'sha256:%s\n' "$(printf '%s' "$KEY" | sha256sum | cut -d' ' -f1)"; unset KEY
   routers:
     api:
       rule: Host(`api.example.com`)

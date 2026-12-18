@@ -280,6 +280,105 @@ func TestDebugOnlyLogsUnknownKeys(t *testing.T) {
 	}
 }
 
+func TestDebugResponseReturnsExpectedHash(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, DebugResponse: true}, nil)
+	buf := captureLog(mw)
+
+	rec := doRequest(mw, headerName, keyTwo)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if body := rec.Body.String(); body != "Unauthorized\n" {
+		t.Fatalf("body = %q, want %q", body, "Unauthorized\n")
+	}
+	want := digest(keyTwo)
+	if got := rec.Header().Get(responseHashHeader); got != want {
+		t.Fatalf("response header %s = %q, want %q", responseHashHeader, got, want)
+	}
+	if got := rec.Header().Get(responseHashHeader); strings.Contains(got, keyTwo) {
+		t.Fatalf("response header leaks the plaintext key: %q", got)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("debug log = %q, want empty", buf.String())
+	}
+}
+
+func TestDebugResponseDisabledByDefault(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, nil)
+	buf := captureLog(mw)
+
+	rec := doRequest(mw, headerName, keyTwo)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("debug log = %q, want empty", buf.String())
+	}
+}
+
+func TestDebugAndDebugResponseAreIndependent(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true, DebugResponse: true}, nil)
+	buf := captureLog(mw)
+
+	rec := doRequest(mw, headerName, keyTwo)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	want := digest(keyTwo)
+	if got := rec.Header().Get(responseHashHeader); got != want {
+		t.Fatalf("response header %s = %q, want %q", responseHashHeader, got, want)
+	}
+	if wantLog := "WARN Unknown API key SHA256: " + hashHex(keyTwo); !strings.Contains(buf.String(), wantLog) {
+		t.Fatalf("debug log = %q, want it to contain %q", buf.String(), wantLog)
+	}
+}
+
+func TestDebugResponseNotReturnedForValidKey(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, DebugResponse: true}, nil)
+
+	rec := doRequest(mw, headerName, keyOne)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+	}
+}
+
+func TestDebugResponseNotReturnedForMalformedHeaders(t *testing.T) {
+	tests := []struct {
+		name   string
+		values []string
+	}{
+		{name: "missing", values: nil},
+		{name: "empty", values: []string{""}},
+		{name: "oversized", values: []string{strings.Repeat("a", maxKeyLength+1)}},
+		{name: "valid and invalid", values: []string{keyOne, keyTwo}},
+		{name: "valid twice", values: []string{keyOne, keyOne}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, Debug: true, DebugResponse: true}, nil)
+			buf := captureLog(mw)
+
+			rec := doRequest(mw, headerName, tt.values...)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+			}
+			if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+			}
+			if buf.Len() != 0 {
+				t.Fatalf("debug log = %q, want empty", buf.String())
+			}
+		})
+	}
+}
+
 func TestNewDoesNotLogConfig(t *testing.T) {
 	var buf bytes.Buffer
 	old := log.Writer()
@@ -354,6 +453,9 @@ func TestCreateConfigDefaults(t *testing.T) {
 	}
 	if cfg.Debug {
 		t.Fatal("Debug = true, want false")
+	}
+	if cfg.DebugResponse {
+		t.Fatal("DebugResponse = true, want false")
 	}
 	if len(cfg.Keys) != 0 {
 		t.Fatalf("len(Keys) = %d, want 0", len(cfg.Keys))

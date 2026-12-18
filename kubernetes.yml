@@ -1,0 +1,61 @@
+# Combined Traefik Middleware and standard Kubernetes Ingress example.
+#
+# Prerequisite: the plugin must be declared in Traefik's static configuration
+# (see README.md, "Installation"). The Ingress attaches the Middleware through
+# the Traefik annotation below; no IngressRoute is required.
+#
+# The Middleware reference in the annotation has the form
+# <namespace>-<middleware-name>@kubernetescrd, so both resources use the same
+# namespace ("default" here). Adjust the annotation if you change it.
+#
+# The hash below is an example whose plaintext key is public. Replace it with
+# the SHA-256 hash of your own key before deploying.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: hashed-apikey-auth
+  namespace: default
+spec:
+  plugin:
+    hashedapikey:
+      headerName: X-API-Key
+      debug: false
+      keys:
+        - "sha256:8d9351ba802199f44187dbbb7d5c7e75ffdda7297b1a0708abc4a82023a8a4f4"
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api
+  namespace: default
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    traefik.ingress.kubernetes.io/router.middlewares: default-hashed-apikey-auth@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: api.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  number: 8080
+---
+# Minimal backend referenced by the Ingress. Replace it with your own Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: default
+spec:
+  selector:
+    app: api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
