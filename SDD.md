@@ -55,19 +55,69 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
      Bytes, SHA-256-Vergleich wie oben.
    - Treffer: Request wird unverändert weitergeleitet.
    - Unbekanntes Passwort: generischer `401`-Body, `WWW-Authenticate: Basic
-     realm="hashedapikey"` (damit ein Browser die Eingabemaske zeigt) sowie
+     realm="<basicAuthRealm>"` (damit ein Browser die Eingabemaske zeigt) sowie
      die Debug-Optionen für den Passwort-Hash wie oben (`debug` loggt den
      Hash, `debugResponse` setzt `X-API-Key-SHA256`). Benutzername und
      Passwort werden nie geloggt oder in Antworten genannt.
+   - `basicAuthRealm` ist der Text im `realm`-Parameter der Basic-Challenge.
+     Default: `The Doors of Durin, Lord of Moria. Speak, friend, and enter.`
+     Leer/Whitespace fällt auf den Default zurück; `"` und `\` werden im
+     Header als `\"` bzw. `\\` escaped; Steuerzeichen und mehr als 256 Bytes
+     führen in `New` zu einem Fehler. Der Realm ändert weder Status, Body,
+     Hash-Header noch Logs und erscheint nur in der Basic-Challenge bei
+     `basicAuth: true` (bei Basic-Fehlschlag oder komplett fehlenden
+     Credentials/Key-Header).
    - Ungültige Basic-Credentials (kaputtes Base64, fehlender Doppelpunkt,
      leeres oder zu langes Passwort, `Basic` ohne Credentials, zu langer
      `Authorization`-Header > 4096 Bytes, mehr als ein `Authorization`-Header)
      ergeben `401` mit `Basic`-Challenge, aber ohne Hash-Header und ohne Log.
    - Kommt kein Basic-Request (kein `Authorization`-Header oder anderes
-     Schema), bleibt das Verhalten wie ohne `basicAuth`; es wird nie eine
-     `Basic`-Challenge gesetzt. Bei fehlendem Key-Header gilt weiterhin
-     `debugResponse` mit `ApiKey header="<headerName>"`.
-   - Mit `basicAuth: false` (Default) wird `Authorization` komplett ignoriert.
+     Schema), wird der Key-Header weiter wie ohne `basicAuth` geprüft.
+     Fehlen sowohl `Authorization` als auch der konfigurierte Key-Header
+     komplett, antwortet die Middleware mit `401` und `WWW-Authenticate: Basic
+     realm="<basicAuthRealm>"`, damit ein Browser seinen Login-Dialog zeigt;
+     ohne Hash-Header und ohne Log, auch bei `debugResponse: true` (die
+     Basic-Challenge hat Vorrang vor dem ApiKey-Hinweis). Ist `Authorization`
+     mit einem anderen Schema vorhanden (z. B. Bearer), bleibt es beim
+     normalen Header-Verhalten; bei fehlendem Key-Header und
+     `debugResponse: true` kommt weiterhin `ApiKey header="<headerName>"`,
+     keine Basic-Challenge. Sind Key-Header-Werte vorhanden (auch leer,
+     mehrfach oder zu lang), bleibt das normale Key-Verhalten ohne
+     Basic-Challenge.
+   - Mit `basicAuth: false` (Default) wird `Authorization` komplett ignoriert;
+     es wird nie eine `Basic`-Challenge gesetzt.
+
+### 3.1 Verhaltensmatrix
+
+Kompakte Textmatrix für alle Kombinationen. `D` = `debug`, `R` = `debugResponse`,
+`B` = `basicAuth`, `realm` = `basicAuthRealm` (escaped), `H+` = gültiger
+Key-Header, `H-` = unbekannter Key-Header (einzeln, nicht leer, <= 512 Bytes),
+`H!` = leerer/mehrfacher/übergroßer Key-Header, `B+`/`B-`/`B!` = Basic mit
+gültigem/unbekanntem/malformem Passwort, `A!` = anderes Schema (z. B. Bearer).
+Jede Ablehnung hat den Body `Unauthorized\n`; Status 204 steht für den
+unveränderten nächsten Handler (Tests nutzen 204, real dessen Status).
+
+| Request | `B=false` | `B=true` |
+| :--- | :--- | :--- |
+| `nix` (kein Key, kein Basic/Authorization) | 401; `ApiKey header="X-API-Key"` nur bei `R`; kein Hash/Log | 401; `Basic realm="<realm>"`; kein Hash/Log |
+| `A!` (z. B. Bearer, kein Key) | 401; `ApiKey header="X-API-Key"` nur bei `R`; kein Hash/Log | identisch zu `B=false` |
+| `H+` (ohne Basic-Header) | 204; kein Challenge/Hash/Log | identisch |
+| `H-` (ohne Basic-Header) | 401; kein Challenge; Hash nur bei `R`; Log nur bei `D` | identisch |
+| `H!` (ohne Basic-Header) | 401; kein Challenge/Hash/Log | identisch |
+| `B+` | wie `nix` (Authorization ignoriert) | 204; kein Challenge/Hash/Log |
+| `B-` | wie `nix` | 401; `Basic realm="<realm>"`; Hash nur bei `R`; Log nur bei `D` |
+| `B!` | wie `nix` | 401; `Basic realm="<realm>"`; kein Hash/Log |
+| Basic (beliebig) + Key-Header | nur Key-Header zählt (`H+`/`H-`/`H!`/`nix`) | nur Basic zählt (`B+`/`B-`/`B!`); Key-Header ignoriert |
+| `A!` + Key-Header | Key-Header zählt | Key-Header zählt |
+
+Regeln dahinter: `basicAuth` wirkt nur auf Requests mit `Basic`-Schema;
+eine Basic-Challenge erscheint nur bei `B=true` und entweder `B-`/`B!` oder
+komplett fehlendem `Authorization`- und Key-Header (`nix`). Der ApiKey-Hinweis
+erscheint nur bei `R`, fehlendem Key-Header und entweder `B=false` oder
+vorhandenem `Authorization`-Header mit anderem Schema (`A!`). `debug`/
+`debugResponse` wirken nur auf `H-` und `B-`; `H!`/`B!` und `nix` sind immer
+still. Die Matrix wird von `TestBehaviourMatrix` über alle 8 Kombinationen aus
+`D`/`R`/`B` geprüft; der Realm wird separat getestet.
 
 ## 4. Konfiguration
 
@@ -76,8 +126,9 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
 | `headerName` | string | `X-API-Key` | Gültiger HTTP-Token; leer/Whitespace fällt auf Default zurück |
 | `keys` | []string | – | Pflicht, mindestens ein Eintrag; Format `sha256:<64 Hex-Zeichen>` |
 | `debug` | bool | `false` | Nur für Onboarding, nicht für Produktion |
-| `debugResponse` | bool | `false` | Hash unbekannter Keys im Header `X-API-Key-SHA256`; bei fehlendem Header `WWW-Authenticate: ApiKey header="<headerName>"`; nur für Onboarding |
-| `basicAuth` | bool | `false` | Zusätzlich HTTP Basic Auth: Benutzername beliebig, Passwort = API-Key; bei Fehlschlag `WWW-Authenticate: Basic realm="hashedapikey"`; nur für Clients, die Basic Auth benötigen |
+| `debugResponse` | bool | `false` | Hash unbekannter Keys im Header `X-API-Key-SHA256`; bei fehlendem Header `WWW-Authenticate: ApiKey header="<headerName>"` (außer bei `basicAuth: true` ohne `Authorization`, dann Basic-Challenge); nur für Onboarding |
+| `basicAuth` | bool | `false` | Zusätzlich HTTP Basic Auth: Benutzername beliebig, Passwort = API-Key; bei Fehlschlag oder komplett fehlenden Credentials (kein `Authorization`, kein Key-Header) `WWW-Authenticate: Basic realm="<basicAuthRealm>"`; nur für Clients, die Basic Auth benötigen |
+| `basicAuthRealm` | string | `The Doors of Durin, Lord of Moria. Speak, friend, and enter.` | Nur bei `basicAuth: true`; Text im `realm` der Basic-Challenge (bei Basic-Fehlschlag oder komplett fehlenden Credentials); leer/Whitespace = Default, max. 256 Bytes, keine Steuerzeichen, `"`/`\` werden escaped; beeinflusst sonst nichts |
 
 - Präfix muss exakt kleingeschrieben `sha256:` sein.
 - Hex-Zeichen dürfen groß oder klein sein.
@@ -92,7 +143,8 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
   gesetzt; er enthält den Hash des vom Client gesendeten Keys, nie einen
   konfigurierten Hash oder Klartext-Key. Bei fehlendem Header und
   `debugResponse: true` wird nur der konfigurierte Header-Name im
-  `WWW-Authenticate`-Challenge genannt.
+  `WWW-Authenticate`-Challenge genannt, außer `basicAuth: true` sendet bei
+  komplett fehlendem `Authorization` die Basic-Challenge mit dem Realm.
 - Mit `basicAuth: true` werden Benutzername und Passwort nie geloggt, nie in
   Antwort-Headern oder -Bodies genannt; geloggt/zurückgegeben wird höchstens
   der SHA-256-Hash des Passworts. Basic Auth überträgt Zugangsdaten nur
@@ -115,7 +167,11 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
   Basic-Credentials mit beliebigem Benutzernamen, unbekanntes/malformed
   Passwort mit `Basic`-Challenge, Vorrang von Basic vor `headerName`,
   unverändertes Verhalten ohne Basic-Request sowie Leak-Freiheit von
-  Benutzername, Passwort und `Authorization`-Header.
+  Benutzername, Passwort und `Authorization`-Header. Realm-Default,
+  -Whitespace-Fallback, -Escaping, -Längengrenze und ein Custom-Realm im
+  Compose-Smoke-Test sind mitzupflegen; fehlende Credentials (weder
+  `Authorization` noch Key-Header) müssen bei `basicAuth: true` die
+  Basic-Challenge mit Default- bzw. Custom-Realm auslösen.
 - Verhalten nur zusammen mit passenden Tests ändern.
 - Dokumentation (`README.md`) bei Verhaltens- oder Konfigurationsänderungen
   aktualisieren.

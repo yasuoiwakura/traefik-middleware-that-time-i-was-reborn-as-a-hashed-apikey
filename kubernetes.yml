@@ -27,8 +27,9 @@
 #                  The value uses the exact `keys` format with the `sha256:` prefix;
 #                  copy it into `keys` to authorize the client. The response body
 #                  stays the generic 401 "Unauthorized". Additionally, when the
-#                  request does not send the header at all, the 401 names the
-#                  expected header:
+#                  request does not send the header at all (and, with
+#                  basicAuth: true, sends an Authorization header with another
+#                  scheme), the 401 names the expected header:
 #                    WWW-Authenticate: ApiKey header="<headerName>"
 #                  e.g. header="X-API-Key"; a custom headerName is shown as
 #                  configured. Onboarding aid only; keep false in production.
@@ -47,8 +48,18 @@
 #            returned per debug/debugResponse) or malformed Basic credentials get
 #            401 with `WWW-Authenticate: Basic realm="hashedapikey"`, so a browser
 #            prompts for credentials. Requests without Basic credentials keep
-#            using headerName and never get a Basic challenge. Requires HTTPS;
-#            the Authorization header is forwarded to the backend.
+#            using headerName; a request with neither Authorization nor the key
+#            header gets the same Basic challenge so browsers prompt on the
+#            first visit. Requires HTTPS; the Authorization header is forwarded
+#            to the backend.
+#
+# basicAuthRealm: Only used with basicAuth: true. Text shown by browsers in
+#            the Basic login dialog (`WWW-Authenticate: Basic realm="..."`) on
+#            failed Basic authentication or with neither Authorization nor key
+#            header. Default: "The Doors of Durin, Lord of Moria. Speak, friend,
+#            and enter." Blank uses the default; quotes/backslashes are escaped;
+#            control characters and values over 256 bytes fail at startup. It
+#            does not change status, body, hash header, or logs.
 #
 # The hash below is an example whose plaintext key is public. Replace it with
 # the SHA-256 hash of your own key before deploying.
@@ -64,6 +75,7 @@ spec:
       debug: false            # true: log the hash of an unknown key.
       debugResponse: false    # true: return the hash in X-API-Key-SHA256; missing header => WWW-Authenticate hint.
       basicAuth: false        # true: also accept Authorization: Basic with any username and the API key as password.
+      basicAuthRealm: "The kubes don't know you."  # Basic challenge realm text (dialog hint).
       keys:
         # Example hash only (plaintext: replace-me-with-your-own-key).
         - "sha256:8d9351ba802199f44187dbbb7d5c7e75ffdda7297b1a0708abc4a82023a8a4f4"
