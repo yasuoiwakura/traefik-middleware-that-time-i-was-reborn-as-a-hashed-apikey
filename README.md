@@ -64,7 +64,7 @@ experimental:
   plugins:
     hashedapikey:
       moduleName: github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey
-      version: v0.1.4
+      version: v0.1.6
 ```
 
 Pin a release tag. Traefik downloads and builds the plugin on startup.
