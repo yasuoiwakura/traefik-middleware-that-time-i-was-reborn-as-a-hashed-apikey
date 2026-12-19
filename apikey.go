@@ -59,20 +59,19 @@ type Config struct {
 	DebugResponse bool `json:"debugResponse,omitempty"`
 
 	// BasicAuth also accepts HTTP Basic authentication. The username is ignored
-	// and the password is checked as an API key. When enabled, a request that
-	// carries a Basic Authorization header is handled only through that header;
-	// requests without one keep using HeaderName. A request with neither an
-	// Authorization header nor the API key header gets the Basic challenge, so
-	// browsers show their login dialog. Keep this disabled unless a client
-	// requires Basic authentication.
+	// and the password is checked as an API key. BasicAuth only affects requests
+	// that actually carry a Basic Authorization header: those are handled only
+	// through that header. Requests without one (no Authorization header or a
+	// different scheme) keep using HeaderName exactly as when BasicAuth is
+	// disabled, and never receive a Basic challenge. Keep this disabled unless
+	// a client requires Basic authentication.
 	BasicAuth bool `json:"basicAuth,omitempty"`
 
 	// BasicAuthRealm is the realm text shown in the Basic challenge
-	// (WWW-Authenticate: Basic realm="...") when BasicAuth is enabled and the
-	// request fails Basic authentication, or has neither an Authorization
-	// header nor the API key header. Browsers display it in the login dialog.
-	// It does not change the response body, status, hash header, or logs.
-	// Defaults to "The Doors of Durin, Lord of Moria. Speak, friend, and
+	// (WWW-Authenticate: Basic realm="...") when BasicAuth is enabled and a
+	// Basic request fails authentication. Browsers display it in the login
+	// dialog. It does not change the response body, status, hash header, or
+	// logs. Defaults to "The Doors of Durin, Lord of Moria. Speak, friend, and
 	// enter." Quotes and backslashes are escaped automatically; control
 	// characters are rejected at startup.
 	BasicAuthRealm string `json:"basicAuthRealm,omitempty"`
@@ -142,13 +141,6 @@ func (h *hashedAPIKey) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 
 	values := req.Header.Values(h.headerName)
 	if len(values) == 0 {
-		if h.basicAuth && len(req.Header.Values("Authorization")) == 0 {
-			// No credentials of any kind: normally a browser's first request.
-			// Ask for Basic credentials so it shows its login dialog.
-			rw.Header().Set(authenticateHeader, h.basicAuthChallenge)
-			unauthorized(rw)
-			return
-		}
 		if h.debugResponse {
 			// Hint which request header carries the key. The token has already
 			// been validated, so it is safe inside the quoted parameter.
@@ -182,8 +174,7 @@ func (h *hashedAPIKey) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 // username is ignored and the password is checked as an API key. Every failure
 // answers with the Basic challenge, like a regular basic auth middleware, so a
 // browser shows its login dialog again. Requests without a Basic Authorization
-// header keep using the regular key header; only a request with neither header
-// gets the Basic challenge without trying a Basic password.
+// header never call this and keep using the regular key header.
 func (h *hashedAPIKey) serveBasic(rw http.ResponseWriter, req *http.Request, password string) {
 	if password != "" && len(password) <= maxKeyLength {
 		sum, match := h.matches(password)

@@ -1052,17 +1052,17 @@ func TestBasicAuthTakesPrecedenceOverKeyHeader(t *testing.T) {
 	}
 }
 
-func TestBasicAuthMissingCredentialsAndHeaderBehaviour(t *testing.T) {
+func TestBasicAuthNoBasicRequestKeepsHeaderBehaviour(t *testing.T) {
 	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, BasicAuth: true, DebugResponse: true}, nil)
 
-	// No Authorization and no key header: Basic challenge so browsers show
-	// their login dialog, never the ApiKey hint or a hash header.
+	// No Authorization and no key header: old behavior applies even with
+	// basicAuth enabled. No Basic challenge, only the ApiKey hint.
 	rec := doHeaderRequest(mw, nil)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
-	if got := rec.Header().Get(authenticateHeader); got != defaultBasicChallenge {
-		t.Fatalf("response header %s = %q, want Basic challenge", authenticateHeader, got)
+	if got := rec.Header().Get(authenticateHeader); got != `ApiKey header="X-API-Key"` {
+		t.Fatalf("response header %s = %q, want ApiKey challenge", authenticateHeader, got)
 	}
 	if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
 		t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
@@ -1173,16 +1173,16 @@ func TestBasicAuthRealmCustomOnlyChangesChallengeText(t *testing.T) {
 		t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
 	}
 
-	// Requests without any credentials get the custom Basic challenge so a
-	// browser prompts for them; the custom realm never leaks into body, hash
-	// header, or log.
+	// Requests without any Basic header get no Basic challenge, even with no
+	// credentials at all; debugResponse keeps the old ApiKey hint. The custom
+	// realm never leaks into body, hash header, or log.
 	before := buf.Len()
 	rec = doHeaderRequest(mw, nil)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
-	if got := rec.Header().Get(authenticateHeader); got != wantChallenge {
-		t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, wantChallenge)
+	if got := rec.Header().Get(authenticateHeader); got != `ApiKey header="X-API-Key"` {
+		t.Fatalf("response header %s = %q, want ApiKey challenge", authenticateHeader, got)
 	}
 	if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
 		t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
@@ -1300,10 +1300,6 @@ func TestBehaviourMatrix(t *testing.T) {
 			}))
 
 			apiKeyMissingHeader := matrixExpect{status: 401, challenge: apiKeyChallenge(cfg.debugResponse)}
-			noCredentials := apiKeyMissingHeader
-			if cfg.basicAuth {
-				noCredentials = matrixExpect{status: 401, challenge: defaultBasicChallenge}
-			}
 			valid := matrixExpect{status: 204}
 			unknown := matrixExpect{status: 401, hashHeader: cfg.debugResponse, log: cfg.debug}
 			invalid := matrixExpect{status: 401}
@@ -1317,9 +1313,9 @@ func TestBehaviourMatrix(t *testing.T) {
 			}
 
 			// When Basic is disabled, the Authorization header is ignored and
-			// only the X-API-Key header decides; when enabled, Basic wins.
-			// A non-Basic Authorization scheme still counts as present for the
-			// missing-credentials rule, so it keeps the ApiKey hint.
+			// only the X-API-Key header decides; when enabled, Basic wins only
+			// for requests that actually carry a Basic Authorization header.
+			// Requests without one always keep the normal key-header behavior.
 			basicValidWithUnknownKey := unknown
 			basicUnknownWithValidKey := valid
 			malformedBasicWithValidKey := valid
@@ -1334,7 +1330,7 @@ func TestBehaviourMatrix(t *testing.T) {
 				headers map[string][]string
 				want    matrixExpect
 			}{
-				{name: "no credentials", headers: nil, want: noCredentials},
+				{name: "no credentials", headers: nil, want: apiKeyMissingHeader},
 				{name: "unknown key header", headers: map[string][]string{headerName: {keyTwo}}, want: unknown},
 				{name: "valid key header", headers: map[string][]string{headerName: {keyOne}}, want: valid},
 				{name: "empty key header", headers: map[string][]string{headerName: {""}}, want: invalid},

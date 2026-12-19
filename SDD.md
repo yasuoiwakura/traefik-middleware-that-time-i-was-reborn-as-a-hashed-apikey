@@ -65,24 +65,21 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
      Header als `\"` bzw. `\\` escaped; Steuerzeichen und mehr als 256 Bytes
      führen in `New` zu einem Fehler. Der Realm ändert weder Status, Body,
      Hash-Header noch Logs und erscheint nur in der Basic-Challenge bei
-     `basicAuth: true` (bei Basic-Fehlschlag oder komplett fehlenden
-     Credentials/Key-Header).
+     `basicAuth: true` und einem tatsächlichen Basic-Request (bei
+     Basic-Fehlschlag oder malformen Basic-Credentials).
    - Ungültige Basic-Credentials (kaputtes Base64, fehlender Doppelpunkt,
      leeres oder zu langes Passwort, `Basic` ohne Credentials, zu langer
      `Authorization`-Header > 4096 Bytes, mehr als ein `Authorization`-Header)
      ergeben `401` mit `Basic`-Challenge, aber ohne Hash-Header und ohne Log.
    - Kommt kein Basic-Request (kein `Authorization`-Header oder anderes
-     Schema), wird der Key-Header weiter wie ohne `basicAuth` geprüft.
+     Schema), wird der Request exakt wie bei `basicAuth: false` geprüft:
+     nur der Key-Header zählt, es wird **nie** eine `Basic`-Challenge gesetzt.
      Fehlen sowohl `Authorization` als auch der konfigurierte Key-Header
-     komplett, antwortet die Middleware mit `401` und `WWW-Authenticate: Basic
-     realm="<basicAuthRealm>"`, damit ein Browser seinen Login-Dialog zeigt;
-     ohne Hash-Header und ohne Log, auch bei `debugResponse: true` (die
-     Basic-Challenge hat Vorrang vor dem ApiKey-Hinweis). Ist `Authorization`
-     mit einem anderen Schema vorhanden (z. B. Bearer), bleibt es beim
-     normalen Header-Verhalten; bei fehlendem Key-Header und
-     `debugResponse: true` kommt weiterhin `ApiKey header="<headerName>"`,
-     keine Basic-Challenge. Sind Key-Header-Werte vorhanden (auch leer,
-     mehrfach oder zu lang), bleibt das normale Key-Verhalten ohne
+     komplett, bleibt es beim normalen Verhalten; bei `debugResponse: true`
+     kommt weiterhin `WWW-Authenticate: ApiKey header="<headerName>"`, auch
+     wenn `basicAuth: true` ist. Ist `Authorization` mit einem anderen Schema
+     vorhanden (z. B. Bearer), gilt dasselbe. Sind Key-Header-Werte vorhanden
+     (auch leer, mehrfach oder zu lang), bleibt das normale Key-Verhalten ohne
      Basic-Challenge.
    - Mit `basicAuth: false` (Default) wird `Authorization` komplett ignoriert;
      es wird nie eine `Basic`-Challenge gesetzt.
@@ -99,7 +96,7 @@ unveränderten nächsten Handler (Tests nutzen 204, real dessen Status).
 
 | Request | `B=false` | `B=true` |
 | :--- | :--- | :--- |
-| `nix` (kein Key, kein Basic/Authorization) | 401; `ApiKey header="X-API-Key"` nur bei `R`; kein Hash/Log | 401; `Basic realm="<realm>"`; kein Hash/Log |
+| `nix` (kein Key, kein Basic/Authorization) | 401; `ApiKey header="X-API-Key"` nur bei `R`; kein Hash/Log | identisch zu `B=false` |
 | `A!` (z. B. Bearer, kein Key) | 401; `ApiKey header="X-API-Key"` nur bei `R`; kein Hash/Log | identisch zu `B=false` |
 | `H+` (ohne Basic-Header) | 204; kein Challenge/Hash/Log | identisch |
 | `H-` (ohne Basic-Header) | 401; kein Challenge; Hash nur bei `R`; Log nur bei `D` | identisch |
@@ -111,13 +108,12 @@ unveränderten nächsten Handler (Tests nutzen 204, real dessen Status).
 | `A!` + Key-Header | Key-Header zählt | Key-Header zählt |
 
 Regeln dahinter: `basicAuth` wirkt nur auf Requests mit `Basic`-Schema;
-eine Basic-Challenge erscheint nur bei `B=true` und entweder `B-`/`B!` oder
-komplett fehlendem `Authorization`- und Key-Header (`nix`). Der ApiKey-Hinweis
-erscheint nur bei `R`, fehlendem Key-Header und entweder `B=false` oder
-vorhandenem `Authorization`-Header mit anderem Schema (`A!`). `debug`/
-`debugResponse` wirken nur auf `H-` und `B-`; `H!`/`B!` und `nix` sind immer
-still. Die Matrix wird von `TestBehaviourMatrix` über alle 8 Kombinationen aus
-`D`/`R`/`B` geprüft; der Realm wird separat getestet.
+eine Basic-Challenge erscheint nur bei `B=true` und einem tatsächlichen
+Basic-Request (`B-`/`B!`). Der ApiKey-Hinweis erscheint nur bei `R` und
+fehlendem Key-Header, unabhängig davon, ob `B` an oder aus ist (`nix`, `A!`).
+`debug`/`debugResponse` wirken nur auf `H-` und `B-`; `H!`/`B!` und `nix`
+sind immer still. Die Matrix wird von `TestBehaviourMatrix` über alle 8
+Kombinationen aus `D`/`R`/`B` geprüft; der Realm wird separat getestet.
 
 ### 3.1 Verhaltensmatrix
 
@@ -157,9 +153,9 @@ Die Matrix wird von `TestBehaviourMatrix` über alle 8 Kombinationen aus
 | `headerName` | string | `X-API-Key` | Gültiger HTTP-Token; leer/Whitespace fällt auf Default zurück |
 | `keys` | []string | – | Pflicht, mindestens ein Eintrag; Format `sha256:<64 Hex-Zeichen>` |
 | `debug` | bool | `false` | Nur für Onboarding, nicht für Produktion |
-| `debugResponse` | bool | `false` | Hash unbekannter Keys im Header `X-API-Key-SHA256`; bei fehlendem Header `WWW-Authenticate: ApiKey header="<headerName>"` (außer bei `basicAuth: true` ohne `Authorization`, dann Basic-Challenge); nur für Onboarding |
-| `basicAuth` | bool | `false` | Zusätzlich HTTP Basic Auth: Benutzername beliebig, Passwort = API-Key; bei Fehlschlag oder komplett fehlenden Credentials (kein `Authorization`, kein Key-Header) `WWW-Authenticate: Basic realm="<basicAuthRealm>"`; nur für Clients, die Basic Auth benötigen |
-| `basicAuthRealm` | string | `The Doors of Durin, Lord of Moria. Speak, friend, and enter.` | Nur bei `basicAuth: true`; Text im `realm` der Basic-Challenge (bei Basic-Fehlschlag oder komplett fehlenden Credentials); leer/Whitespace = Default, max. 256 Bytes, keine Steuerzeichen, `"`/`\` werden escaped; beeinflusst sonst nichts |
+| `debugResponse` | bool | `false` | Hash unbekannter Keys im Header `X-API-Key-SHA256`; bei fehlendem Header `WWW-Authenticate: ApiKey header="<headerName>"`, auch bei `basicAuth: true`; nur für Onboarding |
+| `basicAuth` | bool | `false` | Zusätzlich HTTP Basic Auth nur für Requests mit `Authorization: Basic ...`: Benutzername beliebig, Passwort = API-Key; bei Fehlschlag oder malformen Basic-Credentials `WWW-Authenticate: Basic realm="<basicAuthRealm>"`; Requests ohne Basic-Schema (auch ohne `Authorization`) behalten das normale Verhalten wie bei `basicAuth: false`, keine Basic-Challenge |
+| `basicAuthRealm` | string | `The Doors of Durin, Lord of Moria. Speak, friend, and enter.` | Nur bei `basicAuth: true` und tatsächlichem Basic-Request; Text im `realm` der Basic-Challenge bei Basic-Fehlschlag; leer/Whitespace = Default, max. 256 Bytes, keine Steuerzeichen, `"`/`\` werden escaped; beeinflusst sonst nichts |
 
 - Präfix muss exakt kleingeschrieben `sha256:` sein.
 - Hex-Zeichen dürfen groß oder klein sein.
@@ -174,8 +170,9 @@ Die Matrix wird von `TestBehaviourMatrix` über alle 8 Kombinationen aus
   gesetzt; er enthält den Hash des vom Client gesendeten Keys, nie einen
   konfigurierten Hash oder Klartext-Key. Bei fehlendem Header und
   `debugResponse: true` wird nur der konfigurierte Header-Name im
-  `WWW-Authenticate`-Challenge genannt, außer `basicAuth: true` sendet bei
-  komplett fehlendem `Authorization` die Basic-Challenge mit dem Realm.
+  `WWW-Authenticate`-Challenge genannt, auch bei `basicAuth: true`; die
+  Basic-Challenge mit dem Realm erscheint nur bei tatsächlichen
+  Basic-Requests.
 - Mit `basicAuth: true` werden Benutzername und Passwort nie geloggt, nie in
   Antwort-Headern oder -Bodies genannt; geloggt/zurückgegeben wird höchstens
   der SHA-256-Hash des Passworts. Basic Auth überträgt Zugangsdaten nur
@@ -197,12 +194,14 @@ Die Matrix wird von `TestBehaviourMatrix` über alle 8 Kombinationen aus
   sowie Klartext-Leak-Freiheit prüfen. Bei `basicAuth` zusätzlich gültige
   Basic-Credentials mit beliebigem Benutzernamen, unbekanntes/malformed
   Passwort mit `Basic`-Challenge, Vorrang von Basic vor `headerName`,
-  unverändertes Verhalten ohne Basic-Request sowie Leak-Freiheit von
-  Benutzername, Passwort und `Authorization`-Header. Realm-Default,
-  -Whitespace-Fallback, -Escaping, -Längengrenze und ein Custom-Realm im
-  Compose-Smoke-Test sind mitzupflegen; fehlende Credentials (weder
-  `Authorization` noch Key-Header) müssen bei `basicAuth: true` die
-  Basic-Challenge mit Default- bzw. Custom-Realm auslösen.
+  unverändertes Verhalten und keine Basic-Challenge ohne Basic-Request
+  (auch nicht bei komplett fehlendem `Authorization` und Key-Header) sowie
+  Leak-Freiheit von Benutzername, Passwort und `Authorization`-Header.
+  Realm-Default, -Whitespace-Fallback, -Escaping, -Längengrenze und ein
+  Custom-Realm im Compose-Smoke-Test sind mitzupflegen; Requests ohne
+  Basic-Schema dürfen bei `basicAuth: true` keine Basic-Challenge auslösen
+  und müssen bei `debugResponse: true` und fehlendem Key-Header weiterhin
+  `WWW-Authenticate: ApiKey header="<headerName>"` liefern.
 - Verhalten nur zusammen mit passenden Tests ändern.
 - Dokumentation (`README.md`) bei Verhaltens- oder Konfigurationsänderungen
   aktualisieren.
