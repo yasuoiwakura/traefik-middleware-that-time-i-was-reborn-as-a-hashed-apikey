@@ -1,0 +1,61 @@
+# Example dynamic configuration for the Traefik file provider.
+# The matching static plugin declaration is in traefik.yml.
+#
+# Plugin parameters (`keys` is required; all others are optional):
+#   headerName:    Request header that carries the API key. Default: X-API-Key.
+#                  Header names are case-insensitive; an invalid HTTP token fails
+#                  at startup.
+#   keys:          List of accepted SHA-256 hashes, each in the form
+#                  "sha256:<64 hex characters>". Plaintext keys are rejected at
+#                  startup. Add one entry per client/key.
+#   debug:         Default: false. When true, an unknown key is hashed and written
+#                  to the Traefik log (visible via `docker logs` / `docker compose
+#                  logs`), containing:
+#                    WARN Unknown API key SHA256: <64 lowercase hex>
+#                  Traefik may wrap the plugin's stderr in an ERR log entry, but
+#                  the message text above is present. The plaintext key is never
+#                  logged. Onboarding aid only; keep false in production.
+#   debugResponse: Default: false. When true, the same unknown key also gets its
+#                  hash in the response header:
+#                    X-API-Key-SHA256: sha256:<64 lowercase hex>
+#                  The value uses the exact `keys` format with the `sha256:` prefix;
+#                  copy it into `keys` to authorize the client. The response body
+#                  stays the generic 401 "Unauthorized". Additionally, when the
+#                  request does not send the header at all, the 401 names the
+#                  expected header:
+#                    WWW-Authenticate: ApiKey header="<headerName>"
+#                  e.g. header="X-API-Key"; a custom headerName is shown as
+#                  configured. Onboarding aid only; keep false in production.
+#
+# Both debug options are independent. The unknown-key hash in the log and the
+# response header only triggers for a single, non-empty, non-oversized
+# (<= 512 bytes) unknown key, never for valid keys, missing/empty headers,
+# repeated headers, or oversized headers. With debugResponse: true, a missing
+# header gets only the WWW-Authenticate hint (no hash, no log). Neither option
+# exposes the plaintext key or a configured hash.
+http:
+  middlewares:
+    hashed-apikey-auth:
+      plugin:
+        hashedapikey:
+          headerName: X-API-Key   # Default; must be a valid HTTP header name.
+          debug: false            # true: log the hash of an unknown key.
+          debugResponse: false    # true: return the hash in X-API-Key-SHA256; missing header => WWW-Authenticate hint.
+          keys:
+            # Example hash only (plaintext: replace-me-with-your-own-key).
+            # Replace it with the hash of your own key and add more entries as needed.
+            - "sha256:8d9351ba802199f44187dbbb7d5c7e75ffdda7297b1a0708abc4a82023a8a4f4"
+          # Generate a key and its hash on the client:
+          # KEY=$(head -c 512 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c 32); printf 'Key (sicher an den Client übergeben): %s\n' "$KEY"; printf 'sha256:%s\n' "$(printf '%s' "$KEY" | sha256sum | cut -d' ' -f1)"; unset KEY
+  routers:
+    api:
+      rule: Host(`api.example.com`)
+      middlewares:
+        - hashed-apikey-auth
+      service: api
+
+  services:
+    api:
+      loadBalancer:
+        servers:
+          - url: http://api:8080

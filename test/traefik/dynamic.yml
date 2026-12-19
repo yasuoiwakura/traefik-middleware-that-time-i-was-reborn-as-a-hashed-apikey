@@ -1,0 +1,80 @@
+# Dynamic configuration for the Docker Compose integration test.
+# The plaintext test keys are public and only used by test/smoke.sh.
+#
+# Four routers cover every combination of the two debug options:
+#   /strict   debug=false, debugResponse=false
+#   /debug    debug=true,  debugResponse=false
+#   /response debug=false, debugResponse=true
+#   /both     debug=true,  debugResponse=true
+http:
+  middlewares:
+    hashed-apikey-strict:
+      plugin:
+        hashedapikey:
+          headerName: X-API-Key
+          debug: false
+          debugResponse: false
+          keys:
+            # sha256("test-key")
+            - "sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
+
+    hashed-apikey-debug:
+      plugin:
+        hashedapikey:
+          headerName: X-API-Key
+          debug: true
+          debugResponse: false
+          keys:
+            # sha256("test-key")
+            - "sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
+
+    hashed-apikey-response:
+      plugin:
+        hashedapikey:
+          headerName: X-API-Key
+          debug: false
+          debugResponse: true
+          keys:
+            # sha256("test-key")
+            - "sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
+
+    hashed-apikey-both:
+      plugin:
+        hashedapikey:
+          headerName: X-API-Key
+          debug: true
+          debugResponse: true
+          keys:
+            # sha256("test-key")
+            - "sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
+
+  routers:
+    api-strict:
+      rule: PathPrefix(`/strict`)
+      middlewares:
+        - hashed-apikey-strict
+      service: whoami
+
+    api-debug:
+      rule: PathPrefix(`/debug`)
+      middlewares:
+        - hashed-apikey-debug
+      service: whoami
+
+    api-response:
+      rule: PathPrefix(`/response`)
+      middlewares:
+        - hashed-apikey-response
+      service: whoami
+
+    api-both:
+      rule: PathPrefix(`/both`)
+      middlewares:
+        - hashed-apikey-both
+      service: whoami
+
+  services:
+    whoami:
+      loadBalancer:
+        servers:
+          - url: http://whoami:80

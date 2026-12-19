@@ -1,0 +1,12 @@
+displayName: Hashed API Key
+type: middleware
+import: github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey
+basePkg: hashedapikey
+
+summary: "Authenticate static API keys by their SHA-256 hashes. No plaintext keys in config."
+
+testData:
+  headerName: X-API-Key
+  debug: false
+  keys:
+    - "sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"

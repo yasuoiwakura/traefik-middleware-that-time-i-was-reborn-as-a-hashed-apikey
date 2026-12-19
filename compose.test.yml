@@ -1,0 +1,38 @@
+# Integration test stack for the hashedapikey middleware.
+#
+# The repository root is mounted directly as a local Traefik plugin, so the
+# current working tree is tested without cloning or using the plugin catalog.
+name: hashedapikey-test
+
+services:
+  traefik:
+    image: traefik:v3.8.3
+    command:
+      - --configFile=/etc/traefik/traefik.yml
+    volumes:
+      - ./test/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./test/traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - ./:/plugins-local/src/github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey:ro
+      - traefik-logs:/logs
+    ports:
+      - "127.0.0.1:8088:80"
+    depends_on:
+      - whoami
+
+  whoami:
+    image: traefik/whoami:v1.12.0
+
+  smoke:
+    image: curlimages/curl:8.24.0
+    depends_on:
+      - traefik
+    volumes:
+      - ./test/smoke.sh:/smoke.sh:ro
+      - traefik-logs:/logs:ro
+    entrypoint: ["/bin/sh", "/smoke.sh"]
+    environment:
+      BASE_URL: http://traefik
+      LOG_FILE: /logs/traefik.log
+
+volumes:
+  traefik-logs:

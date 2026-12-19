@@ -1,0 +1,10 @@
+# Example static configuration for Traefik.
+# Merge this into your Traefik static configuration and pin a release tag.
+# If Traefik reports "Unknown plugin", the plugin is not in the Traefik Plugin
+# Catalog yet: add the GitHub topic "traefik-plugin" (repo About > gear) and
+# wait for the next catalog poll. Local mode needs no catalog: see README.md.
+experimental:
+  plugins:
+    hashedapikey:
+      moduleName: github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey
+      version: v0.1.4
