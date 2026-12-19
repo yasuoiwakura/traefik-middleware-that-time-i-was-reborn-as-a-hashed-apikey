@@ -447,7 +447,7 @@ An unknown key on `/debug` returns `401`, sets no hash header (because `debugRes
 
 ## Attribution
 
-The plugin architecture is based on [dtomlinson91/traefik-api-key-middleware](https://github.com/dtomlinson91/traefik-api-key-middleware) (ISC). The plaintext key comparison was replaced with SHA-256 hash verification, the feature set was reduced to one header and one hash format, and the response was changed to `401`.
+This project was inspired by [dtomlinson91/traefik-api-key-middleware](https://github.com/dtomlinson91/traefik-api-key-middleware) (ISC). It is an independent rewrite: the plaintext key comparison was replaced with SHA-256 hash verification, the feature set was reduced to one header and one hash format, and the response was changed to `401`. No source code from the original project remains.
 
 See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the original license.
 
