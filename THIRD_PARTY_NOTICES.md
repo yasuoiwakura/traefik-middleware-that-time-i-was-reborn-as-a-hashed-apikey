@@ -1,7 +1,9 @@
 # Third-party notices
 
-This project's plugin architecture is based on
+This project was inspired by
 [dtomlinson91/traefik-api-key-middleware](https://github.com/dtomlinson91/traefik-api-key-middleware).
+The current code is an independent rewrite; no source code from that project
+remains. Its license is reproduced below for reference.
 
 ```text
 ISC License
