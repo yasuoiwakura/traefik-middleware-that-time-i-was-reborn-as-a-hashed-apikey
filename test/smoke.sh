@@ -331,21 +331,22 @@ for bad in "Basic !!!not-base64!!!" "Basic dXNlcjo=" "Basic"; do
   pass "$label"
 done
 
-# Without Basic credentials, /basic keeps the normal header behaviour: the
-# debugResponse missing-header hint is ApiKey, never a Basic challenge.
+# With neither Authorization nor a key header, /basic returns the Basic
+# challenge (default realm) so a browser shows its login dialog, instead of
+# the ApiKey hint.
 label="basic router without credentials"
 mark="$(log_mark)"
 status="$(fetch /basic)"
 assert_status 401 "$status" "$label"
 assert_body "Unauthorized" "$label"
 assert_no_hash_header "$label"
-assert_www_authenticate 'ApiKey header="X-API-Key"' "$label"
+assert_www_authenticate "$BASIC_CHALLENGE" "$label"
 sleep 1
 new="$(log_since "$mark")"
 if printf '%s\n' "$new" | grep -Fq "Unknown API key SHA256:"; then
   fail "$label: unexpected debug log line: $new"
 fi
-pass "$label: ApiKey hint instead of Basic challenge"
+pass "$label: Basic challenge instead of ApiKey hint"
 
 # A non-Basic Authorization header does not enter the Basic path.
 label="basic router with bearer token and valid key header"
@@ -403,9 +404,10 @@ pass "$label"
 label="custom realm without credentials"
 status="$(fetch /realm)"
 assert_status 401 "$status" "$label"
+assert_body "Unauthorized" "$label"
 assert_no_hash_header "$label"
-assert_no_www_authenticate "$label"
-pass "$label: no Basic challenge without Basic request"
+assert_www_authenticate "$BASIC_CUSTOM_CHALLENGE" "$label"
+pass "$label: custom realm Basic challenge for browser login dialog"
 
 # Header names are case-insensitive.
 status="$(fetch /strict -H "x-api-key: $VALID_KEY")"
