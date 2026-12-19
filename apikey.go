@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -20,10 +21,21 @@ const (
 	responseHashHeader = "X-API-Key-SHA256"
 	authenticateHeader = "WWW-Authenticate"
 	hashPrefix         = "sha256:"
+	basicAuthScheme    = "Basic"
+
+	// defaultBasicAuthRealm is shown by browsers in their Basic auth dialog.
+	defaultBasicAuthRealm = "The Doors of Durin, Lord of Moria. Speak, friend, and enter."
 
 	// maxKeyLength bounds the header value before it is hashed. Real keys are
 	// short (32 characters by default); anything larger is rejected as abuse.
 	maxKeyLength = 512
+
+	// maxBasicAuthHeaderLength bounds the raw Authorization header before it is
+	// decoded, so a huge username cannot force a large allocation.
+	maxBasicAuthHeaderLength = 4096
+
+	// maxBasicAuthRealmLength bounds the configured realm text.
+	maxBasicAuthRealmLength = 256
 )
 
 // Config is the middleware configuration.
@@ -45,22 +57,41 @@ type Config struct {
 	// and adds a WWW-Authenticate challenge naming the expected header when the
 	// API key header is missing. Keep this disabled in production.
 	DebugResponse bool `json:"debugResponse,omitempty"`
+
+	// BasicAuth also accepts HTTP Basic authentication. The username is ignored
+	// and the password is checked as an API key. When enabled, a request that
+	// carries a Basic Authorization header is handled only through that header;
+	// requests without one keep using HeaderName. Keep this disabled unless a
+	// client requires Basic authentication.
+	BasicAuth bool `json:"basicAuth,omitempty"`
+
+	// BasicAuthRealm is the realm text shown in the Basic challenge
+	// (WWW-Authenticate: Basic realm="...") when BasicAuth is enabled and Basic
+	// credentials are missing or wrong. Browsers display it in the login
+	// dialog. It does not change the response body, status, hash header, or
+	// logs. Defaults to "The Doors of Durin, Lord of Moria. Speak, friend, and
+	// enter." Quotes and backslashes are escaped automatically; control
+	// characters are rejected at startup.
+	BasicAuthRealm string `json:"basicAuthRealm,omitempty"`
 }
 
 // CreateConfig returns the default configuration.
 func CreateConfig() *Config {
 	return &Config{
-		HeaderName: defaultHeaderName,
+		HeaderName:     defaultHeaderName,
+		BasicAuthRealm: defaultBasicAuthRealm,
 	}
 }
 
 type hashedAPIKey struct {
-	next            http.Handler
-	headerName      string
-	challengeHeader string
-	digests         [][sha256.Size]byte
-	debug           bool
-	debugResponse   bool
+	next               http.Handler
+	headerName         string
+	challengeHeader    string
+	basicAuthChallenge string
+	digests            [][sha256.Size]byte
+	debug              bool
+	debugResponse      bool
+	basicAuth          bool
 }
 
 // New validates the configuration and returns the middleware. Invalid
@@ -80,18 +111,32 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 		return nil, err
 	}
 
+	realm, err := normalizeBasicAuthRealm(config.BasicAuthRealm)
+	if err != nil {
+		return nil, err
+	}
+
 	return &hashedAPIKey{
-		next:            next,
-		headerName:      headerName,
-		challengeHeader: challengeHeader,
-		digests:         digests,
-		debug:           config.Debug,
-		debugResponse:   config.DebugResponse,
+		next:               next,
+		headerName:         headerName,
+		challengeHeader:    challengeHeader,
+		basicAuthChallenge: basicAuthScheme + ` realm="` + quoteRealm(realm) + `"`,
+		digests:            digests,
+		debug:              config.Debug,
+		debugResponse:      config.DebugResponse,
+		basicAuth:          config.BasicAuth,
 	}, nil
 }
 
 // ServeHTTP authenticates the request and forwards it on success.
 func (h *hashedAPIKey) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
+	if h.basicAuth {
+		if password, ok := basicPassword(req.Header); ok {
+			h.serveBasic(rw, req, password)
+			return
+		}
+	}
+
 	values := req.Header.Values(h.headerName)
 	if len(values) == 0 {
 		if h.debugResponse {
@@ -113,22 +158,9 @@ func (h *hashedAPIKey) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	sum := sha256.Sum256([]byte(key))
-	match := 0
-	for _, digest := range h.digests {
-		match |= subtle.ConstantTimeCompare(sum[:], digest[:])
-	}
-
-	if match != 1 {
-		hash := hashPrefix + hex.EncodeToString(sum[:])
-		if h.debug {
-			// Use the package-level logger: Yaegi (the Traefik plugin
-			// interpreter) cannot assign log.Default() to a *log.Logger field.
-			log.Printf("WARN Unknown API key SHA256: %s", hex.EncodeToString(sum[:]))
-		}
-		if h.debugResponse {
-			rw.Header().Set(responseHashHeader, hash)
-		}
+	sum, match := h.matches(key)
+	if !match {
+		h.reportUnknown(rw, sum)
 		unauthorized(rw)
 		return
 	}
@@ -136,9 +168,116 @@ func (h *hashedAPIKey) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	h.next.ServeHTTP(rw, req)
 }
 
+// serveBasic handles a request that carries HTTP Basic credentials: the
+// username is ignored and the password is checked as an API key. Every failure
+// answers with the Basic challenge, like a regular basic auth middleware, so a
+// browser shows its login dialog again. It never applies to requests without a
+// Basic Authorization header (those keep the normal header behaviour).
+func (h *hashedAPIKey) serveBasic(rw http.ResponseWriter, req *http.Request, password string) {
+	if password != "" && len(password) <= maxKeyLength {
+		sum, match := h.matches(password)
+		if match {
+			h.next.ServeHTTP(rw, req)
+			return
+		}
+		h.reportUnknown(rw, sum)
+	}
+	rw.Header().Set(authenticateHeader, h.basicAuthChallenge)
+	unauthorized(rw)
+}
+
+// matches hashes key and compares the digest with every configured hash in
+// constant time.
+func (h *hashedAPIKey) matches(key string) ([sha256.Size]byte, bool) {
+	sum := sha256.Sum256([]byte(key))
+	match := 0
+	for _, digest := range h.digests {
+		match |= subtle.ConstantTimeCompare(sum[:], digest[:])
+	}
+	return sum, match == 1
+}
+
+// reportUnknown applies the debug options to an unknown, non-empty key.
+func (h *hashedAPIKey) reportUnknown(rw http.ResponseWriter, sum [sha256.Size]byte) {
+	if h.debug {
+		// Use the package-level logger: Yaegi (the Traefik plugin
+		// interpreter) cannot assign log.Default() to a *log.Logger field.
+		log.Printf("WARN Unknown API key SHA256: %s", hex.EncodeToString(sum[:]))
+	}
+	if h.debugResponse {
+		rw.Header().Set(responseHashHeader, hashPrefix+hex.EncodeToString(sum[:]))
+	}
+}
+
+// basicPassword reports whether the request carries a Basic Authorization
+// header and, if so, returns the password part after the first colon. The
+// username is ignored and the password may contain further colons. A repeated
+// or malformed Basic header still counts as a Basic request with an empty
+// password, so the caller answers with a challenge instead of falling back to
+// the API key header.
+func basicPassword(header http.Header) (string, bool) {
+	values := header.Values("Authorization")
+	for _, value := range values {
+		scheme := value
+		rest := ""
+		if i := strings.IndexByte(value, ' '); i >= 0 {
+			scheme = value[:i]
+			rest = strings.TrimSpace(value[i+1:])
+		}
+		if !strings.EqualFold(scheme, basicAuthScheme) {
+			continue
+		}
+		if len(values) != 1 || len(value) > maxBasicAuthHeaderLength || rest == "" {
+			return "", true
+		}
+		decoded, err := base64.StdEncoding.DecodeString(rest)
+		if err != nil {
+			return "", true
+		}
+		credentials := string(decoded)
+		i := strings.IndexByte(credentials, ':')
+		if i < 0 {
+			return "", true
+		}
+		return credentials[i+1:], true
+	}
+	return "", false
+}
+
 // unauthorized sends a generic 401 without revealing which check failed.
 func unauthorized(rw http.ResponseWriter) {
 	http.Error(rw, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+}
+
+// normalizeBasicAuthRealm validates the Basic auth realm text. Empty or blank
+// input falls back to the default realm.
+func normalizeBasicAuthRealm(realm string) (string, error) {
+	realm = strings.TrimSpace(realm)
+	if realm == "" {
+		return defaultBasicAuthRealm, nil
+	}
+	if len(realm) > maxBasicAuthRealmLength {
+		return "", fmt.Errorf("basicAuthRealm must be at most %d bytes", maxBasicAuthRealmLength)
+	}
+	for i := 0; i < len(realm); i++ {
+		if realm[i] < 0x20 || realm[i] == 0x7f {
+			return "", errors.New("basicAuthRealm must not contain control characters")
+		}
+	}
+	return realm, nil
+}
+
+// quoteRealm escapes a realm for use inside the quoted-string of the
+// WWW-Authenticate challenge (RFC 9110 quoted-pair).
+func quoteRealm(realm string) string {
+	out := make([]byte, 0, len(realm))
+	for i := 0; i < len(realm); i++ {
+		if realm[i] == '\\' || realm[i] == '"' {
+			out = append(out, '\\')
+		}
+		out = append(out, realm[i])
+	}
+	return string(out)
 }
 
 func normalizeHeaderName(name string) (string, string, error) {

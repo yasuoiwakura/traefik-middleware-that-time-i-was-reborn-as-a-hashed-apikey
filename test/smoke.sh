@@ -9,6 +9,19 @@ LOG_FILE="${LOG_FILE:-/logs/traefik.log}"
 VALID_KEY="${VALID_KEY:-test-key}"
 VALID_HASH="sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
 OTHER_KEY="wrong-key"
+# Authorization values for the /basic router (usernames are ignored):
+#   dXNlcjp0ZXN0LWtleQ==    = user:test-key
+#   Ym9iOnRlc3Qta2V5        = bob:test-key
+#   YWxpY2U6d3Jvbmcta2V5    = alice:wrong-key
+#   dXNlcjo=                 = user: (empty password)
+BASIC_VALID="Basic dXNlcjp0ZXN0LWtleQ=="
+BASIC_VALID_OTHER_USER="Basic Ym9iOnRlc3Qta2V5"
+BASIC_UNKNOWN="Basic YWxpY2U6d3Jvbmcta2V5"
+BASIC_UNKNOWN_HASH="sha256:5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806"
+BASIC_UNKNOWN_HEX="5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806"
+BASIC_CHALLENGE='Basic realm="The Doors of Durin, Lord of Moria. Speak, friend, and enter."'
+# /realm configures basicAuthRealm: 'Say "Mellon" \ now' (YAML single-quoted).
+BASIC_CUSTOM_CHALLENGE='Basic realm="Say \"Mellon\" \\ now"'
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -249,6 +262,151 @@ for router in strict debug response both; do
   reject_clean "$path" "$router oversized key" -H "X-API-Key: $LONG_KEY"
 done
 
+# /basic: basicAuth=true, debug=true, debugResponse=true.
+# Valid Basic credentials: arbitrary username, password = API key.
+for credentials in "$BASIC_VALID" "$BASIC_VALID_OTHER_USER" \
+  "basic dXNlcjp0ZXN0LWtleQ=="; do
+  label="basic valid credentials ($credentials)"
+  mark="$(log_mark)"
+  status="$(fetch /basic -H "Authorization: $credentials")"
+  assert_status 200 "$status" "$label"
+  assert_no_hash_header "$label"
+  assert_no_www_authenticate "$label"
+  grep -qi "^Authorization: $credentials" "$TMP/body" \
+    || fail "$label: Authorization header was not forwarded"
+  sleep 1
+  new="$(log_since "$mark")"
+  if printf '%s\n' "$new" | grep -Fq "Unknown API key SHA256:"; then
+    fail "$label: unexpected debug log line: $new"
+  fi
+  pass "$label"
+done
+
+# Unknown Basic password: generic 401 with the Basic challenge (so a browser
+# shows its login dialog), plus hash header and log because both debug options
+# are on. Neither the username nor the password may leak.
+label="basic unknown password"
+mark="$(log_mark)"
+status="$(fetch /basic -H "Authorization: $BASIC_UNKNOWN")"
+assert_status 401 "$status" "$label"
+assert_body "Unauthorized" "$label"
+assert_www_authenticate "$BASIC_CHALLENGE" "$label"
+assert_hash_header "$BASIC_UNKNOWN_HASH" "$label"
+wait_for_log "$mark" "WARN Unknown API key SHA256: $BASIC_UNKNOWN_HEX" \
+  || fail "$label: debug log line is missing"
+new="$(log_since "$mark")"
+for leaked in "wrong-key" "alice" "d3Jvbmcta2V5" "YWxpY2U"; do
+  if printf '%s\n' "$new" | grep -Fq "$leaked"; then
+    fail "$label: debug log leaks '$leaked'"
+  fi
+done
+if printf '%s\n' "$new" | grep -Fq "$BASIC_UNKNOWN"; then
+  fail "$label: debug log leaks the Authorization header"
+fi
+pass "$label: Basic challenge, hash header and log hash only"
+
+# A Basic request takes precedence over the regular key header: a valid
+# X-API-Key does not rescue an unknown Basic password.
+label="basic unknown password with valid key header"
+status="$(fetch /basic -H "Authorization: $BASIC_UNKNOWN" -H "X-API-Key: $VALID_KEY")"
+assert_status 401 "$status" "$label"
+assert_www_authenticate "$BASIC_CHALLENGE" "$label"
+pass "$label"
+
+# Malformed Basic credentials still get the Basic challenge, but no hash
+# header and no debug log line.
+for bad in "Basic !!!not-base64!!!" "Basic dXNlcjo=" "Basic"; do
+  label="basic malformed credentials ($bad)"
+  mark="$(log_mark)"
+  status="$(fetch /basic -H "Authorization: $bad")"
+  assert_status 401 "$status" "$label"
+  assert_body "Unauthorized" "$label"
+  assert_www_authenticate "$BASIC_CHALLENGE" "$label"
+  assert_no_hash_header "$label"
+  sleep 1
+  new="$(log_since "$mark")"
+  if printf '%s\n' "$new" | grep -Fq "Unknown API key SHA256:"; then
+    fail "$label: unexpected debug log line: $new"
+  fi
+  pass "$label"
+done
+
+# Without Basic credentials, /basic keeps the normal header behaviour: the
+# debugResponse missing-header hint is ApiKey, never a Basic challenge.
+label="basic router without credentials"
+mark="$(log_mark)"
+status="$(fetch /basic)"
+assert_status 401 "$status" "$label"
+assert_body "Unauthorized" "$label"
+assert_no_hash_header "$label"
+assert_www_authenticate 'ApiKey header="X-API-Key"' "$label"
+sleep 1
+new="$(log_since "$mark")"
+if printf '%s\n' "$new" | grep -Fq "Unknown API key SHA256:"; then
+  fail "$label: unexpected debug log line: $new"
+fi
+pass "$label: ApiKey hint instead of Basic challenge"
+
+# A non-Basic Authorization header does not enter the Basic path.
+label="basic router with bearer token and valid key header"
+status="$(fetch /basic -H "Authorization: Bearer token" -H "X-API-Key: $VALID_KEY")"
+assert_status 200 "$status" "$label"
+assert_no_hash_header "$label"
+assert_no_www_authenticate "$label"
+pass "$label"
+
+label="basic router with bearer token only"
+status="$(fetch /basic -H "Authorization: Bearer token")"
+assert_status 401 "$status" "$label"
+assert_www_authenticate 'ApiKey header="X-API-Key"' "$label"
+pass "$label"
+
+# On routers without basicAuth, a valid Basic Authorization header is ignored.
+label="strict router ignores basic authorization"
+status="$(fetch /strict -H "Authorization: $BASIC_VALID")"
+assert_status 401 "$status" "$label"
+assert_body "Unauthorized" "$label"
+assert_no_hash_header "$label"
+assert_no_www_authenticate "$label"
+pass "$label"
+
+# /realm: custom basicAuthRealm with quotes and a backslash; debug and
+# debugResponse are off. Only the Basic challenge text changes.
+label="custom realm valid basic credentials"
+status="$(fetch /realm -H "Authorization: $BASIC_VALID")"
+assert_status 200 "$status" "$label"
+assert_no_hash_header "$label"
+assert_no_www_authenticate "$label"
+pass "$label"
+
+label="custom realm unknown basic password"
+mark="$(log_mark)"
+status="$(fetch /realm -H "Authorization: $BASIC_UNKNOWN")"
+assert_status 401 "$status" "$label"
+assert_body "Unauthorized" "$label"
+assert_www_authenticate "$BASIC_CUSTOM_CHALLENGE" "$label"
+assert_no_hash_header "$label"
+sleep 1
+new="$(log_since "$mark")"
+if printf '%s\n' "$new" | grep -Fq "Unknown API key SHA256:"; then
+  fail "$label: unexpected debug log line: $new"
+fi
+pass "$label"
+
+label="custom realm malformed basic credentials"
+status="$(fetch /realm -H "Authorization: Basic !!!")"
+assert_status 401 "$status" "$label"
+assert_www_authenticate "$BASIC_CUSTOM_CHALLENGE" "$label"
+assert_no_hash_header "$label"
+pass "$label"
+
+label="custom realm without credentials"
+status="$(fetch /realm)"
+assert_status 401 "$status" "$label"
+assert_no_hash_header "$label"
+assert_no_www_authenticate "$label"
+pass "$label: no Basic challenge without Basic request"
+
 # Header names are case-insensitive.
 status="$(fetch /strict -H "x-api-key: $VALID_KEY")"
 assert_status 200 "$status" "lowercase header name"
@@ -256,7 +414,9 @@ pass "custom capitalization of X-API-Key is accepted"
 
 # No plaintext key and no configured/valid hash may ever appear in the log.
 for secret in "$VALID_KEY" "$OTHER_KEY" \
-  "$OTHER_KEY-strict" "$OTHER_KEY-debug" "$OTHER_KEY-response" "$OTHER_KEY-both"; do
+  "$OTHER_KEY-strict" "$OTHER_KEY-debug" "$OTHER_KEY-response" "$OTHER_KEY-both" \
+  "dXNlcjp0ZXN0LWtleQ==" "Ym9iOnRlc3Qta2V5" "YWxpY2U6d3Jvbmcta2V5" \
+  "d3Jvbmcta2V5" "alice" "Mellon" "Say \"Mellon\""; do
   if grep -Fq "$secret" "$LOG_FILE"; then
     fail "Traefik log leaks plaintext key '$secret'"
   fi

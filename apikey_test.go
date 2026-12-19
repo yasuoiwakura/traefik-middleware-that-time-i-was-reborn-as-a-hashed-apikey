@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"log"
 	"net/http"
@@ -16,6 +17,10 @@ const (
 	headerName = "X-API-Key"
 	keyOne     = "7xK9mP2qR8vN4wY6aB3cD5eF1gH0jL2z"
 	keyTwo     = "0123456789abcdefghijklmnopqrstuv"
+
+	// defaultBasicChallenge is the default Basic challenge with the Doors of
+	// Durin realm.
+	defaultBasicChallenge = `Basic realm="The Doors of Durin, Lord of Moria. Speak, friend, and enter."`
 )
 
 func digest(key string) string {
@@ -627,6 +632,10 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 		{name: "invalid header name", cfg: &Config{HeaderName: "X API Key", Keys: []string{digest(keyOne)}}, wantErr: "headerName"},
 		{name: "colon in header name", cfg: &Config{HeaderName: "X-API-Key:", Keys: []string{digest(keyOne)}}, wantErr: "headerName"},
 		{name: "header injection", cfg: &Config{HeaderName: "X-API-Key\r\nX-Injected", Keys: []string{digest(keyOne)}}, wantErr: "headerName"},
+		{name: "oversized realm", cfg: &Config{BasicAuthRealm: strings.Repeat("a", maxBasicAuthRealmLength+1), Keys: []string{digest(keyOne)}}, wantErr: "basicAuthRealm"},
+		{name: "realm newline", cfg: &Config{BasicAuthRealm: "line\nbreak", Keys: []string{digest(keyOne)}}, wantErr: "basicAuthRealm"},
+		{name: "realm carriage return", cfg: &Config{BasicAuthRealm: "line\rbreak", Keys: []string{digest(keyOne)}}, wantErr: "basicAuthRealm"},
+		{name: "realm inner control character", cfg: &Config{BasicAuthRealm: "a\tb", Keys: []string{digest(keyOne)}}, wantErr: "basicAuthRealm"},
 	}
 
 	for _, tt := range tests {
@@ -664,6 +673,12 @@ func TestCreateConfigDefaults(t *testing.T) {
 	}
 	if cfg.DebugResponse {
 		t.Fatal("DebugResponse = true, want false")
+	}
+	if cfg.BasicAuth {
+		t.Fatal("BasicAuth = true, want false")
+	}
+	if cfg.BasicAuthRealm != defaultBasicAuthRealm {
+		t.Fatalf("BasicAuthRealm = %q, want %q", cfg.BasicAuthRealm, defaultBasicAuthRealm)
 	}
 	if len(cfg.Keys) != 0 {
 		t.Fatalf("len(Keys) = %d, want 0", len(cfg.Keys))
@@ -731,5 +746,633 @@ func TestUnauthorizedResponse(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), keyTwo) {
 		t.Fatal("response body leaks the plaintext key")
+	}
+}
+
+func basicHeaderValue(username, password string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+password))
+}
+
+func doHeaderRequest(mw http.Handler, headers map[string][]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/api/resource", nil)
+	for name, values := range headers {
+		for _, value := range values {
+			req.Header.Add(name, value)
+		}
+	}
+	rec := httptest.NewRecorder()
+	mw.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestBasicAuthDisabledIgnoresAuthorization(t *testing.T) {
+	nextCalled := false
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		nextCalled = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	rec := doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("any-user", keyOne)},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if nextCalled {
+		t.Fatal("next handler was called for Basic auth while basicAuth is disabled")
+	}
+	if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+	}
+
+	// The API key header still works on its own.
+	rec = doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("any-user", keyOne)},
+		headerName:      {keyOne},
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status with key header = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+}
+
+func TestBasicAuthAllowsAnyUsername(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, BasicAuth: true}, nil)
+
+	for _, username := range []string{"alice", "", "admin", "user with spaces", "ümlaut", "ROLE-admin"} {
+		t.Run(username, func(t *testing.T) {
+			rec := doHeaderRequest(mw, map[string][]string{
+				"Authorization": {basicHeaderValue(username, keyOne)},
+			})
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+			}
+			if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+			}
+		})
+	}
+}
+
+func TestBasicAuthSchemeIsCaseInsensitive(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, BasicAuth: true}, nil)
+
+	for _, scheme := range []string{"Basic", "basic", "BASIC", "bAsIc"} {
+		t.Run(scheme, func(t *testing.T) {
+			rec := doHeaderRequest(mw, map[string][]string{
+				"Authorization": {scheme + " " + base64.StdEncoding.EncodeToString([]byte("user:"+keyOne))},
+			})
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+			}
+		})
+	}
+}
+
+func TestBasicAuthPasswordKeepsColons(t *testing.T) {
+	const colonKey = "part-one:part-two:part-three"
+	mw := newMiddleware(t, &Config{Keys: []string{digest(colonKey)}, BasicAuth: true}, nil)
+
+	rec := doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("some-user", colonKey)},
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+}
+
+func TestBasicAuthUnknownPasswordChallenges(t *testing.T) {
+	nextCalled := false
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, BasicAuth: true}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		nextCalled = true
+	}))
+
+	rec := doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("alice", keyTwo)},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if nextCalled {
+		t.Fatal("next handler was called for an unknown Basic password")
+	}
+	if body := rec.Body.String(); body != "Unauthorized\n" {
+		t.Fatalf("body = %q, want %q", body, "Unauthorized\n")
+	}
+	if got := rec.Header().Get(authenticateHeader); got != defaultBasicChallenge {
+		t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, defaultBasicChallenge)
+	}
+	if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, keyTwo) || strings.Contains(body, "alice") {
+		t.Fatalf("response body leaks credentials: %q", body)
+	}
+}
+
+func TestBasicAuthDebugCombinationMatrix(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		debug         bool
+		debugResponse bool
+	}{
+		{name: "off/off", debug: false, debugResponse: false},
+		{name: "debug only", debug: true, debugResponse: false},
+		{name: "response only", debug: false, debugResponse: true},
+		{name: "both", debug: true, debugResponse: true},
+	} {
+		t.Run(tt.name+"/valid", func(t *testing.T) {
+			mw := newMiddleware(t, &Config{
+				Keys:          []string{digest(keyOne)},
+				BasicAuth:     true,
+				Debug:         tt.debug,
+				DebugResponse: tt.debugResponse,
+			}, nil)
+			buf := captureLog(t)
+
+			rec := doHeaderRequest(mw, map[string][]string{
+				"Authorization": {basicHeaderValue("alice", keyOne)},
+			})
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+			}
+			if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+			}
+			if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+			}
+			if logs := buf.String(); logs != "" {
+				t.Fatalf("debug log = %q, want empty", logs)
+			}
+		})
+
+		t.Run(tt.name+"/unknown", func(t *testing.T) {
+			mw := newMiddleware(t, &Config{
+				Keys:          []string{digest(keyOne)},
+				BasicAuth:     true,
+				Debug:         tt.debug,
+				DebugResponse: tt.debugResponse,
+			}, nil)
+			buf := captureLog(t)
+
+			rec := doHeaderRequest(mw, map[string][]string{
+				"Authorization": {basicHeaderValue("alice", keyTwo)},
+			})
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+			}
+			if body := rec.Body.String(); body != "Unauthorized\n" {
+				t.Fatalf("body = %q, want %q", body, "Unauthorized\n")
+			}
+			if got := rec.Header().Get(authenticateHeader); got != defaultBasicChallenge {
+				t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, defaultBasicChallenge)
+			}
+
+			gotHeader := rec.Header().Get(responseHashHeader)
+			if tt.debugResponse {
+				if want := digest(keyTwo); gotHeader != want {
+					t.Fatalf("response header %s = %q, want %q", responseHashHeader, gotHeader, want)
+				}
+			} else if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+			}
+
+			logs := buf.String()
+			if tt.debug {
+				want := "WARN Unknown API key SHA256: " + hashHex(keyTwo)
+				if !strings.Contains(logs, want) {
+					t.Fatalf("debug log = %q, want it to contain %q", logs, want)
+				}
+			} else if logs != "" {
+				t.Fatalf("debug log = %q, want empty", logs)
+			}
+			for _, leaked := range []string{"alice", keyTwo} {
+				if strings.Contains(logs, leaked) {
+					t.Fatalf("debug log = %q leaks %q", logs, leaked)
+				}
+				if strings.Contains(gotHeader, leaked) {
+					t.Fatalf("response header = %q leaks %q", gotHeader, leaked)
+				}
+			}
+		})
+	}
+}
+
+func TestBasicAuthMalformedCredentialsChallenge(t *testing.T) {
+	oversizedPassword := basicHeaderValue("user", strings.Repeat("a", maxKeyLength+1))
+	oversizedHeader := "Basic " + strings.Repeat("A", maxBasicAuthHeaderLength)
+	tests := []struct {
+		name   string
+		values []string
+	}{
+		{name: "missing colon", values: []string{"Basic " + base64.StdEncoding.EncodeToString([]byte("no-colon"))}},
+		{name: "empty password", values: []string{basicHeaderValue("user", "")}},
+		{name: "bad base64", values: []string{"Basic !!!not-base64!!!"}},
+		{name: "empty credentials", values: []string{"Basic "}},
+		{name: "scheme only", values: []string{"Basic"}},
+		{name: "oversized password", values: []string{oversizedPassword}},
+		{name: "oversized header", values: []string{oversizedHeader}},
+		{name: "repeated authorization", values: []string{basicHeaderValue("alice", keyOne), basicHeaderValue("alice", keyOne)}},
+		{name: "basic and bearer", values: []string{basicHeaderValue("alice", keyOne), "Bearer token"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			nextCalled := false
+			mw := newMiddleware(t, &Config{
+				Keys:          []string{digest(keyOne)},
+				BasicAuth:     true,
+				Debug:         true,
+				DebugResponse: true,
+			}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				nextCalled = true
+			}))
+			buf := captureLog(t)
+
+			rec := doHeaderRequest(mw, map[string][]string{
+				"Authorization": tt.values,
+			})
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+			}
+			if nextCalled {
+				t.Fatal("next handler was called for malformed Basic credentials")
+			}
+			if body := rec.Body.String(); body != "Unauthorized\n" {
+				t.Fatalf("body = %q, want %q", body, "Unauthorized\n")
+			}
+			if got := rec.Header().Get(authenticateHeader); got != defaultBasicChallenge {
+				t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, defaultBasicChallenge)
+			}
+			if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+			}
+			if logs := buf.String(); logs != "" {
+				t.Fatalf("debug log = %q, want empty", logs)
+			}
+		})
+	}
+}
+
+func TestBasicAuthTakesPrecedenceOverKeyHeader(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, BasicAuth: true}, nil)
+
+	// Unknown Basic password is rejected even with a valid key header.
+	rec := doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("alice", keyTwo)},
+		headerName:      {keyOne},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if got := rec.Header().Get(authenticateHeader); got != defaultBasicChallenge {
+		t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, defaultBasicChallenge)
+	}
+
+	// Valid Basic password is accepted even with an invalid key header.
+	rec = doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("alice", keyOne)},
+		headerName:      {keyTwo},
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+
+	// Malformed Basic credentials do not fall back to the key header.
+	rec = doHeaderRequest(mw, map[string][]string{
+		"Authorization": {"Basic !!!"},
+		headerName:      {keyOne},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if got := rec.Header().Get(authenticateHeader); got != defaultBasicChallenge {
+		t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, defaultBasicChallenge)
+	}
+}
+
+func TestBasicAuthNoBasicRequestKeepsHeaderBehaviour(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, BasicAuth: true, DebugResponse: true}, nil)
+
+	// No Basic credentials and no key header: existing ApiKey challenge, no
+	// Basic challenge.
+	rec := doHeaderRequest(mw, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if got := rec.Header().Get(authenticateHeader); got != `ApiKey header="X-API-Key"` {
+		t.Fatalf("response header %s = %q, want ApiKey challenge", authenticateHeader, got)
+	}
+
+	// A non-Basic Authorization header does not trigger the Basic path.
+	rec = doHeaderRequest(mw, map[string][]string{
+		"Authorization": {"Bearer token"},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if got := rec.Header().Get(authenticateHeader); got != `ApiKey header="X-API-Key"` {
+		t.Fatalf("response header %s = %q, want ApiKey challenge", authenticateHeader, got)
+	}
+
+	// The regular key header still authenticates when no Basic header is sent.
+	rec = doHeaderRequest(mw, map[string][]string{
+		"Authorization": {"Bearer token"},
+		headerName:      {keyOne},
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	rec = doHeaderRequest(mw, map[string][]string{
+		headerName: {keyOne},
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+}
+
+func TestBasicAuthRealmDefaultAndWhitespaceFallback(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		realm string
+	}{
+		{name: "omitted", realm: ""},
+		{name: "spaces only", realm: "   "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mw := newMiddleware(t, &Config{
+				Keys:           []string{digest(keyOne)},
+				BasicAuth:      true,
+				BasicAuthRealm: tt.realm,
+			}, nil)
+
+			rec := doHeaderRequest(mw, map[string][]string{
+				"Authorization": {basicHeaderValue("user", keyTwo)},
+			})
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+			}
+			want := `Basic realm="The Doors of Durin, Lord of Moria. Speak, friend, and enter."`
+			if got := rec.Header().Get(authenticateHeader); got != want {
+				t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, want)
+			}
+		})
+	}
+}
+
+func TestBasicAuthRealmCustomOnlyChangesChallengeText(t *testing.T) {
+	const realm = "Mellon"
+	mw := newMiddleware(t, &Config{
+		Keys:           []string{digest(keyOne)},
+		BasicAuth:      true,
+		BasicAuthRealm: realm,
+		Debug:          true,
+		DebugResponse:  true,
+	}, nil)
+	buf := captureLog(t)
+
+	// Unknown Basic password: custom realm in the challenge, everything else
+	// unchanged (generic body, hash header, log hash).
+	rec := doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("user", keyTwo)},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	wantChallenge := `Basic realm="Mellon"`
+	if got := rec.Header().Get(authenticateHeader); got != wantChallenge {
+		t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, wantChallenge)
+	}
+	if body := rec.Body.String(); body != "Unauthorized\n" {
+		t.Fatalf("body = %q, want %q", body, "Unauthorized\n")
+	}
+	if got := rec.Header().Get(responseHashHeader); got != digest(keyTwo) {
+		t.Fatalf("response header %s = %q, want %q", responseHashHeader, got, digest(keyTwo))
+	}
+	logs := buf.String()
+	if want := "WARN Unknown API key SHA256: " + hashHex(keyTwo); !strings.Contains(logs, want) {
+		t.Fatalf("debug log = %q, want it to contain %q", logs, want)
+	}
+	if strings.Contains(logs, realm) || strings.Contains(rec.Body.String(), realm) {
+		t.Fatalf("realm text leaked into body or log: log=%q body=%q", logs, rec.Body.String())
+	}
+
+	// Valid Basic password: no challenge at all.
+	rec = doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("user", keyOne)},
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+	}
+
+	// Requests without Basic credentials keep the ApiKey hint, never the
+	// custom Basic realm.
+	rec = doHeaderRequest(mw, nil)
+	if got := rec.Header().Get(authenticateHeader); got != `ApiKey header="X-API-Key"` {
+		t.Fatalf("response header %s = %q, want ApiKey challenge", authenticateHeader, got)
+	}
+
+	// Malformed Basic credentials also use the custom realm.
+	rec = doHeaderRequest(mw, map[string][]string{
+		"Authorization": {"Basic !!!"},
+	})
+	if got := rec.Header().Get(authenticateHeader); got != wantChallenge {
+		t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, wantChallenge)
+	}
+
+	// BasicAuth disabled: the custom realm never appears.
+	disabled := newMiddleware(t, &Config{
+		Keys:           []string{digest(keyOne)},
+		BasicAuthRealm: realm,
+	}, nil)
+	rec = doHeaderRequest(disabled, map[string][]string{
+		"Authorization": {basicHeaderValue("user", keyTwo)},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+	}
+}
+
+func TestBasicAuthRealmQuotesAndBackslashes(t *testing.T) {
+	mw := newMiddleware(t, &Config{
+		Keys:           []string{digest(keyOne)},
+		BasicAuth:      true,
+		BasicAuthRealm: `  Say "Mellon" \ now  `,
+	}, nil)
+
+	rec := doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("user", keyTwo)},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	want := `Basic realm="Say \"Mellon\" \\ now"`
+	if got := rec.Header().Get(authenticateHeader); got != want {
+		t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, want)
+	}
+}
+
+func TestBasicAuthRealmMaxLengthBoundary(t *testing.T) {
+	realm := strings.Repeat("a", maxBasicAuthRealmLength)
+	mw := newMiddleware(t, &Config{
+		Keys:           []string{digest(keyOne)},
+		BasicAuth:      true,
+		BasicAuthRealm: realm,
+	}, nil)
+
+	rec := doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("user", keyTwo)},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if want := `Basic realm="` + realm + `"`; rec.Header().Get(authenticateHeader) != want {
+		t.Fatalf("response header %s = %q, want %q", authenticateHeader, rec.Header().Get(authenticateHeader), want)
+	}
+}
+
+// TestBehaviourMatrix checks the compact text matrix (SDD.md, section 3.1):
+// every config combination of debug/debugResponse/basicAuth against every
+// request class.
+func TestBehaviourMatrix(t *testing.T) {
+	type matrixExpect struct {
+		status     int
+		challenge  string
+		hashHeader bool
+		log        bool
+	}
+
+	apiKeyChallenge := func(debugResponse bool) string {
+		if debugResponse {
+			return `ApiKey header="X-API-Key"`
+		}
+		return ""
+	}
+
+	for _, cfg := range []struct {
+		name          string
+		debug         bool
+		debugResponse bool
+		basicAuth     bool
+	}{
+		{name: "off/off/basic-off"},
+		{name: "debug/basic-off", debug: true},
+		{name: "response/basic-off", debugResponse: true},
+		{name: "both/basic-off", debug: true, debugResponse: true},
+		{name: "off/off/basic-on", basicAuth: true},
+		{name: "debug/basic-on", debug: true, basicAuth: true},
+		{name: "response/basic-on", debugResponse: true, basicAuth: true},
+		{name: "both/basic-on", debug: true, debugResponse: true, basicAuth: true},
+	} {
+		t.Run(cfg.name, func(t *testing.T) {
+			buf := captureLog(t)
+			nextCalled := false
+			mw := newMiddleware(t, &Config{
+				Keys:          []string{digest(keyOne)},
+				Debug:         cfg.debug,
+				DebugResponse: cfg.debugResponse,
+				BasicAuth:     cfg.basicAuth,
+			}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				nextCalled = true
+				w.WriteHeader(http.StatusNoContent)
+			}))
+
+			noCred := matrixExpect{status: 401, challenge: apiKeyChallenge(cfg.debugResponse)}
+			valid := matrixExpect{status: 204}
+			unknown := matrixExpect{status: 401, hashHeader: cfg.debugResponse, log: cfg.debug}
+			invalid := matrixExpect{status: 401}
+			basicValid := valid
+			basicUnknown := matrixExpect{status: 401, challenge: defaultBasicChallenge, hashHeader: cfg.debugResponse, log: cfg.debug}
+			basicMalformed := matrixExpect{status: 401, challenge: defaultBasicChallenge}
+			if !cfg.basicAuth {
+				basicValid = noCred
+				basicUnknown = noCred
+				basicMalformed = noCred
+			}
+
+			// When Basic is disabled, the Authorization header is ignored and
+			// only the X-API-Key header decides; when enabled, Basic wins.
+			basicValidWithUnknownKey := unknown
+			basicUnknownWithValidKey := valid
+			malformedBasicWithValidKey := valid
+			if cfg.basicAuth {
+				basicValidWithUnknownKey = basicValid
+				basicUnknownWithValidKey = basicUnknown
+				malformedBasicWithValidKey = basicMalformed
+			}
+
+			rows := []struct {
+				name    string
+				headers map[string][]string
+				want    matrixExpect
+			}{
+				{name: "no credentials", headers: nil, want: noCred},
+				{name: "unknown key header", headers: map[string][]string{headerName: {keyTwo}}, want: unknown},
+				{name: "valid key header", headers: map[string][]string{headerName: {keyOne}}, want: valid},
+				{name: "empty key header", headers: map[string][]string{headerName: {""}}, want: invalid},
+				{name: "repeated valid key header", headers: map[string][]string{headerName: {keyOne, keyOne}}, want: invalid},
+				{name: "oversized key header", headers: map[string][]string{headerName: {strings.Repeat("a", maxKeyLength+1)}}, want: invalid},
+				{name: "bearer only", headers: map[string][]string{"Authorization": {"Bearer token"}}, want: noCred},
+				{name: "bearer with valid key header", headers: map[string][]string{"Authorization": {"Bearer token"}, headerName: {keyOne}}, want: valid},
+				{name: "bearer with unknown key header", headers: map[string][]string{"Authorization": {"Bearer token"}, headerName: {keyTwo}}, want: unknown},
+				{name: "basic valid password", headers: map[string][]string{"Authorization": {basicHeaderValue("alice", keyOne)}}, want: basicValid},
+				{name: "basic unknown password", headers: map[string][]string{"Authorization": {basicHeaderValue("alice", keyTwo)}}, want: basicUnknown},
+				{name: "basic malformed", headers: map[string][]string{"Authorization": {"Basic !!!not-base64!!!"}}, want: basicMalformed},
+				{name: "repeated basic headers", headers: map[string][]string{"Authorization": {basicHeaderValue("alice", keyOne), basicHeaderValue("alice", keyOne)}}, want: basicMalformed},
+				{name: "basic valid with unknown key header", headers: map[string][]string{"Authorization": {basicHeaderValue("alice", keyOne)}, headerName: {keyTwo}}, want: basicValidWithUnknownKey},
+				{name: "basic unknown with valid key header", headers: map[string][]string{"Authorization": {basicHeaderValue("alice", keyTwo)}, headerName: {keyOne}}, want: basicUnknownWithValidKey},
+				{name: "basic malformed with valid key header", headers: map[string][]string{"Authorization": {"Basic !!!"}, headerName: {keyOne}}, want: malformedBasicWithValidKey},
+			}
+
+			for _, row := range rows {
+				t.Run(row.name, func(t *testing.T) {
+					nextCalled = false
+					before := buf.Len()
+					rec := doHeaderRequest(mw, row.headers)
+					if rec.Code != row.want.status {
+						t.Fatalf("status = %d, want %d", rec.Code, row.want.status)
+					}
+					if nextCalled != (row.want.status == http.StatusNoContent) {
+						t.Fatalf("next handler called = %v, want %v", nextCalled, row.want.status == http.StatusNoContent)
+					}
+					if row.want.status == http.StatusUnauthorized {
+						if body := rec.Body.String(); body != "Unauthorized\n" {
+							t.Fatalf("body = %q, want %q", body, "Unauthorized\n")
+						}
+					}
+					if got := rec.Header().Get(authenticateHeader); got != row.want.challenge {
+						t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, row.want.challenge)
+					}
+					if row.want.hashHeader {
+						if got, want := rec.Header().Get(responseHashHeader), digest(keyTwo); got != want {
+							t.Fatalf("response header %s = %q, want %q", responseHashHeader, got, want)
+						}
+					} else if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+						t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+					}
+
+					newLogs := string(buf.Bytes()[before:])
+					if row.want.log {
+						if want := "WARN Unknown API key SHA256: " + hashHex(keyTwo); !strings.Contains(newLogs, want) {
+							t.Fatalf("debug log = %q, want it to contain %q", newLogs, want)
+						}
+					} else if newLogs != "" {
+						t.Fatalf("debug log = %q, want empty", newLogs)
+					}
+					for _, secret := range []string{keyOne, keyTwo, "alice", "dXNlcjp0ZXN0LWtleQ==", "YWxpY2U6"} {
+						if strings.Contains(newLogs, secret) {
+							t.Fatalf("debug log = %q leaks %q", newLogs, secret)
+						}
+					}
+				})
+			}
+		})
 	}
 }
