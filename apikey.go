@@ -22,7 +22,9 @@ const (
 	authenticateHeader = "WWW-Authenticate"
 	hashPrefix         = "sha256:"
 	basicAuthScheme    = "Basic"
-	basicAuthChallenge = `Basic realm="hashedapikey"`
+
+	// defaultBasicAuthRealm is shown by browsers in their Basic auth dialog.
+	defaultBasicAuthRealm = "The Doors of Durin, Lord of Moria. Speak, friend, and enter."
 
 	// maxKeyLength bounds the header value before it is hashed. Real keys are
 	// short (32 characters by default); anything larger is rejected as abuse.
@@ -31,6 +33,9 @@ const (
 	// maxBasicAuthHeaderLength bounds the raw Authorization header before it is
 	// decoded, so a huge username cannot force a large allocation.
 	maxBasicAuthHeaderLength = 4096
+
+	// maxBasicAuthRealmLength bounds the configured realm text.
+	maxBasicAuthRealmLength = 256
 )
 
 // Config is the middleware configuration.
@@ -59,23 +64,34 @@ type Config struct {
 	// requests without one keep using HeaderName. Keep this disabled unless a
 	// client requires Basic authentication.
 	BasicAuth bool `json:"basicAuth,omitempty"`
+
+	// BasicAuthRealm is the realm text shown in the Basic challenge
+	// (WWW-Authenticate: Basic realm="...") when BasicAuth is enabled and Basic
+	// credentials are missing or wrong. Browsers display it in the login
+	// dialog. It does not change the response body, status, hash header, or
+	// logs. Defaults to "The Doors of Durin, Lord of Moria. Speak, friend, and
+	// enter." Quotes and backslashes are escaped automatically; control
+	// characters are rejected at startup.
+	BasicAuthRealm string `json:"basicAuthRealm,omitempty"`
 }
 
 // CreateConfig returns the default configuration.
 func CreateConfig() *Config {
 	return &Config{
-		HeaderName: defaultHeaderName,
+		HeaderName:     defaultHeaderName,
+		BasicAuthRealm: defaultBasicAuthRealm,
 	}
 }
 
 type hashedAPIKey struct {
-	next            http.Handler
-	headerName      string
-	challengeHeader string
-	digests         [][sha256.Size]byte
-	debug           bool
-	debugResponse   bool
-	basicAuth       bool
+	next               http.Handler
+	headerName         string
+	challengeHeader    string
+	basicAuthChallenge string
+	digests            [][sha256.Size]byte
+	debug              bool
+	debugResponse      bool
+	basicAuth          bool
 }
 
 // New validates the configuration and returns the middleware. Invalid
@@ -95,14 +111,20 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 		return nil, err
 	}
 
+	realm, err := normalizeBasicAuthRealm(config.BasicAuthRealm)
+	if err != nil {
+		return nil, err
+	}
+
 	return &hashedAPIKey{
-		next:            next,
-		headerName:      headerName,
-		challengeHeader: challengeHeader,
-		digests:         digests,
-		debug:           config.Debug,
-		debugResponse:   config.DebugResponse,
-		basicAuth:       config.BasicAuth,
+		next:               next,
+		headerName:         headerName,
+		challengeHeader:    challengeHeader,
+		basicAuthChallenge: basicAuthScheme + ` realm="` + quoteRealm(realm) + `"`,
+		digests:            digests,
+		debug:              config.Debug,
+		debugResponse:      config.DebugResponse,
+		basicAuth:          config.BasicAuth,
 	}, nil
 }
 
@@ -160,7 +182,7 @@ func (h *hashedAPIKey) serveBasic(rw http.ResponseWriter, req *http.Request, pas
 		}
 		h.reportUnknown(rw, sum)
 	}
-	rw.Header().Set(authenticateHeader, basicAuthChallenge)
+	rw.Header().Set(authenticateHeader, h.basicAuthChallenge)
 	unauthorized(rw)
 }
 
@@ -225,6 +247,37 @@ func basicPassword(header http.Header) (string, bool) {
 // unauthorized sends a generic 401 without revealing which check failed.
 func unauthorized(rw http.ResponseWriter) {
 	http.Error(rw, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+}
+
+// normalizeBasicAuthRealm validates the Basic auth realm text. Empty or blank
+// input falls back to the default realm.
+func normalizeBasicAuthRealm(realm string) (string, error) {
+	realm = strings.TrimSpace(realm)
+	if realm == "" {
+		return defaultBasicAuthRealm, nil
+	}
+	if len(realm) > maxBasicAuthRealmLength {
+		return "", fmt.Errorf("basicAuthRealm must be at most %d bytes", maxBasicAuthRealmLength)
+	}
+	for i := 0; i < len(realm); i++ {
+		if realm[i] < 0x20 || realm[i] == 0x7f {
+			return "", errors.New("basicAuthRealm must not contain control characters")
+		}
+	}
+	return realm, nil
+}
+
+// quoteRealm escapes a realm for use inside the quoted-string of the
+// WWW-Authenticate challenge (RFC 9110 quoted-pair).
+func quoteRealm(realm string) string {
+	out := make([]byte, 0, len(realm))
+	for i := 0; i < len(realm); i++ {
+		if realm[i] == '\\' || realm[i] == '"' {
+			out = append(out, '\\')
+		}
+		out = append(out, realm[i])
+	}
+	return string(out)
 }
 
 func normalizeHeaderName(name string) (string, string, error) {

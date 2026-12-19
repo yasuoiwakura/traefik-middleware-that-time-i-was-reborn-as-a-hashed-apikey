@@ -50,6 +50,13 @@
 #            using headerName and never get a Basic challenge. Requires HTTPS;
 #            the Authorization header is forwarded to the backend.
 #
+# basicAuthRealm: Only used with basicAuth: true. Text shown by browsers in
+#            the Basic login dialog (`WWW-Authenticate: Basic realm="..."`).
+#            Default: "The Doors of Durin, Lord of Moria. Speak, friend, and
+#            enter." Blank uses the default; quotes/backslashes are escaped;
+#            control characters and values over 256 bytes fail at startup. It
+#            does not change status, body, hash header, or logs.
+#
 # The hash below is an example whose plaintext key is public. Replace it with
 # the SHA-256 hash of your own key before deploying.
 apiVersion: traefik.io/v1alpha1
@@ -64,6 +71,7 @@ spec:
       debug: false            # true: log the hash of an unknown key.
       debugResponse: false    # true: return the hash in X-API-Key-SHA256; missing header => WWW-Authenticate hint.
       basicAuth: false        # true: also accept Authorization: Basic with any username and the API key as password.
+      basicAuthRealm: "The kubes don't know you."  # Basic challenge realm text (dialog hint).
       keys:
         # Example hash only (plaintext: replace-me-with-your-own-key).
         - "sha256:8d9351ba802199f44187dbbb7d5c7e75ffdda7297b1a0708abc4a82023a8a4f4"
