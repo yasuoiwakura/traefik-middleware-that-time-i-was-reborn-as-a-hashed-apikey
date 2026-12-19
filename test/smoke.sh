@@ -19,7 +19,9 @@ BASIC_VALID_OTHER_USER="Basic Ym9iOnRlc3Qta2V5"
 BASIC_UNKNOWN="Basic YWxpY2U6d3Jvbmcta2V5"
 BASIC_UNKNOWN_HASH="sha256:5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806"
 BASIC_UNKNOWN_HEX="5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806"
-BASIC_CHALLENGE='Basic realm="hashedapikey"'
+BASIC_CHALLENGE='Basic realm="The Doors of Durin, Lord of Moria. Speak, friend, and enter."'
+# /realm configures basicAuthRealm: 'Say "Mellon" \ now' (YAML single-quoted).
+BASIC_CUSTOM_CHALLENGE='Basic realm="Say \"Mellon\" \\ now"'
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -368,6 +370,43 @@ assert_no_hash_header "$label"
 assert_no_www_authenticate "$label"
 pass "$label"
 
+# /realm: custom basicAuthRealm with quotes and a backslash; debug and
+# debugResponse are off. Only the Basic challenge text changes.
+label="custom realm valid basic credentials"
+status="$(fetch /realm -H "Authorization: $BASIC_VALID")"
+assert_status 200 "$status" "$label"
+assert_no_hash_header "$label"
+assert_no_www_authenticate "$label"
+pass "$label"
+
+label="custom realm unknown basic password"
+mark="$(log_mark)"
+status="$(fetch /realm -H "Authorization: $BASIC_UNKNOWN")"
+assert_status 401 "$status" "$label"
+assert_body "Unauthorized" "$label"
+assert_www_authenticate "$BASIC_CUSTOM_CHALLENGE" "$label"
+assert_no_hash_header "$label"
+sleep 1
+new="$(log_since "$mark")"
+if printf '%s\n' "$new" | grep -Fq "Unknown API key SHA256:"; then
+  fail "$label: unexpected debug log line: $new"
+fi
+pass "$label"
+
+label="custom realm malformed basic credentials"
+status="$(fetch /realm -H "Authorization: Basic !!!")"
+assert_status 401 "$status" "$label"
+assert_www_authenticate "$BASIC_CUSTOM_CHALLENGE" "$label"
+assert_no_hash_header "$label"
+pass "$label"
+
+label="custom realm without credentials"
+status="$(fetch /realm)"
+assert_status 401 "$status" "$label"
+assert_no_hash_header "$label"
+assert_no_www_authenticate "$label"
+pass "$label: no Basic challenge without Basic request"
+
 # Header names are case-insensitive.
 status="$(fetch /strict -H "x-api-key: $VALID_KEY")"
 assert_status 200 "$status" "lowercase header name"
@@ -377,7 +416,7 @@ pass "custom capitalization of X-API-Key is accepted"
 for secret in "$VALID_KEY" "$OTHER_KEY" \
   "$OTHER_KEY-strict" "$OTHER_KEY-debug" "$OTHER_KEY-response" "$OTHER_KEY-both" \
   "dXNlcjp0ZXN0LWtleQ==" "Ym9iOnRlc3Qta2V5" "YWxpY2U6d3Jvbmcta2V5" \
-  "d3Jvbmcta2V5" "alice"; do
+  "d3Jvbmcta2V5" "alice" "Mellon" "Say \"Mellon\""; do
   if grep -Fq "$secret" "$LOG_FILE"; then
     fail "Traefik log leaks plaintext key '$secret'"
   fi
