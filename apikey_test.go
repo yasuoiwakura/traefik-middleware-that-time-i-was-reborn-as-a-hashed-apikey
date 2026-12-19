@@ -32,6 +32,10 @@ func hashHex(key string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func boolPtr(v bool) *bool {
+	return &v
+}
+
 func newMiddleware(t *testing.T, cfg *Config, next http.Handler) *hashedAPIKey {
 	t.Helper()
 	if next == nil {
@@ -677,6 +681,9 @@ func TestCreateConfigDefaults(t *testing.T) {
 	if cfg.BasicAuth {
 		t.Fatal("BasicAuth = true, want false")
 	}
+	if cfg.BasicAuthResponse == nil || !*cfg.BasicAuthResponse {
+		t.Fatalf("BasicAuthResponse = %v, want true", cfg.BasicAuthResponse)
+	}
 	if cfg.BasicAuthRealm != defaultBasicAuthRealm {
 		t.Fatalf("BasicAuthRealm = %q, want %q", cfg.BasicAuthRealm, defaultBasicAuthRealm)
 	}
@@ -1250,6 +1257,151 @@ func TestBasicAuthRealmMaxLengthBoundary(t *testing.T) {
 	}
 	if want := `Basic realm="` + realm + `"`; rec.Header().Get(authenticateHeader) != want {
 		t.Fatalf("response header %s = %q, want %q", authenticateHeader, rec.Header().Get(authenticateHeader), want)
+	}
+}
+
+func TestBasicAuthResponseDefaultsToChallenge(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		value *bool
+	}{
+		{name: "omitted"},
+		{name: "explicit true", value: boolPtr(true)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mw := newMiddleware(t, &Config{
+				Keys:              []string{digest(keyOne)},
+				BasicAuth:         true,
+				BasicAuthResponse: tt.value,
+			}, nil)
+
+			rec := doHeaderRequest(mw, map[string][]string{
+				"Authorization": {basicHeaderValue("alice", keyTwo)},
+			})
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+			}
+			if got := rec.Header().Get(authenticateHeader); got != defaultBasicChallenge {
+				t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, defaultBasicChallenge)
+			}
+		})
+	}
+}
+
+func TestBasicAuthResponseDisabledSuppressesOnlyChallenge(t *testing.T) {
+	const realm = "Mellon"
+	mw := newMiddleware(t, &Config{
+		Keys:              []string{digest(keyOne)},
+		BasicAuth:         true,
+		BasicAuthResponse: boolPtr(false),
+		BasicAuthRealm:    realm,
+		Debug:             true,
+		DebugResponse:     true,
+	}, nil)
+	buf := captureLog(t)
+
+	// Unknown password still gets the hash header and log line, but no Basic
+	// challenge and no leak of credentials or realm.
+	before := buf.Len()
+	rec := doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("alice", keyTwo)},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if body := rec.Body.String(); body != "Unauthorized\n" {
+		t.Fatalf("body = %q, want %q", body, "Unauthorized\n")
+	}
+	if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+	}
+	if got := rec.Header().Get(responseHashHeader); got != digest(keyTwo) {
+		t.Fatalf("response header %s = %q, want %q", responseHashHeader, got, digest(keyTwo))
+	}
+	newLogs := string(buf.Bytes()[before:])
+	if want := "WARN Unknown API key SHA256: " + hashHex(keyTwo); !strings.Contains(newLogs, want) {
+		t.Fatalf("debug log = %q, want it to contain %q", newLogs, want)
+	}
+	for _, leaked := range []string{"alice", keyTwo, realm} {
+		if strings.Contains(newLogs, leaked) || strings.Contains(rec.Header().Get(responseHashHeader), leaked) || strings.Contains(rec.Body.String(), leaked) {
+			t.Fatalf("disabled Basic response leaked %q: log=%q headers=%v body=%q", leaked, newLogs, rec.Header(), rec.Body.String())
+		}
+	}
+
+	// Valid Basic credentials are still accepted and forwarded unchanged.
+	before = buf.Len()
+	rec = doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("alice", keyOne)},
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+	}
+	if newLogs := string(buf.Bytes()[before:]); newLogs != "" {
+		t.Fatalf("debug log = %q, want empty", newLogs)
+	}
+
+	// Precedence of Basic over the key header is unchanged.
+	rec = doHeaderRequest(mw, map[string][]string{
+		"Authorization": {basicHeaderValue("alice", keyTwo)},
+		headerName:      {keyOne},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+	}
+	if got := rec.Header().Get(responseHashHeader); got != digest(keyTwo) {
+		t.Fatalf("response header %s = %q, want %q", responseHashHeader, got, digest(keyTwo))
+	}
+
+	// Malformed Basic credentials stay silent and get no challenge.
+	for _, value := range []string{"Basic !!!", "Basic", "Basic " + base64.StdEncoding.EncodeToString([]byte("no-colon"))} {
+		before = buf.Len()
+		rec = doHeaderRequest(mw, map[string][]string{
+			"Authorization": {value},
+		})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status for %q = %d, want %d", value, rec.Code, http.StatusUnauthorized)
+		}
+		if body := rec.Body.String(); body != "Unauthorized\n" {
+			t.Fatalf("body for %q = %q, want %q", value, body, "Unauthorized\n")
+		}
+		if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+			t.Fatalf("response header %s for %q = %q, want absent", authenticateHeader, value, values)
+		}
+		if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+			t.Fatalf("response header %s for %q = %q, want absent", responseHashHeader, value, values)
+		}
+		if newLogs := string(buf.Bytes()[before:]); newLogs != "" {
+			t.Fatalf("debug log for %q = %q, want empty", value, newLogs)
+		}
+	}
+
+	// Requests without a Basic Authorization header keep normal key-header
+	// behavior, including the ApiKey hint under debugResponse.
+	before = buf.Len()
+	rec = doHeaderRequest(mw, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if got := rec.Header().Get(authenticateHeader); got != `ApiKey header="X-API-Key"` {
+		t.Fatalf("response header %s = %q, want ApiKey hint", authenticateHeader, got)
+	}
+	if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+	}
+	if newLogs := string(buf.Bytes()[before:]); newLogs != "" {
+		t.Fatalf("debug log = %q, want empty", newLogs)
+	}
+	rec = doHeaderRequest(mw, map[string][]string{
+		headerName: {keyOne},
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status with key header = %d, want %d", rec.Code, http.StatusNoContent)
 	}
 }
 

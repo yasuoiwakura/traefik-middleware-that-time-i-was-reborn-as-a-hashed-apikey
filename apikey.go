@@ -67,21 +67,30 @@ type Config struct {
 	// a client requires Basic authentication.
 	BasicAuth bool `json:"basicAuth,omitempty"`
 
+	// BasicAuthResponse controls the WWW-Authenticate: Basic challenge for a
+	// failed Basic request when BasicAuth is enabled. It defaults to true
+	// (nil or true sends the challenge). When false, Basic credentials are
+	// still accepted and checked and debug/debugResponse still apply, but no
+	// Basic challenge is sent. It has no effect without BasicAuth.
+	BasicAuthResponse *bool `json:"basicAuthResponse,omitempty"`
+
 	// BasicAuthRealm is the realm text shown in the Basic challenge
 	// (WWW-Authenticate: Basic realm="...") when BasicAuth is enabled and a
-	// Basic request fails authentication. Browsers display it in the login
-	// dialog. It does not change the response body, status, hash header, or
-	// logs. Defaults to "The Doors of Durin, Lord of Moria. Speak, friend, and
-	// enter." Quotes and backslashes are escaped automatically; control
-	// characters are rejected at startup.
+	// Basic request fails authentication while BasicAuthResponse is enabled.
+	// Browsers display it in the login dialog. It does not change the response
+	// body, status, hash header, or logs. Defaults to "The Doors of Durin, Lord
+	// of Moria. Speak, friend, and enter." Quotes and backslashes are escaped
+	// automatically; control characters are rejected at startup.
 	BasicAuthRealm string `json:"basicAuthRealm,omitempty"`
 }
 
 // CreateConfig returns the default configuration.
 func CreateConfig() *Config {
+	basicAuthResponse := true
 	return &Config{
-		HeaderName:     defaultHeaderName,
-		BasicAuthRealm: defaultBasicAuthRealm,
+		HeaderName:        defaultHeaderName,
+		BasicAuthResponse: &basicAuthResponse,
+		BasicAuthRealm:    defaultBasicAuthRealm,
 	}
 }
 
@@ -94,6 +103,7 @@ type hashedAPIKey struct {
 	debug              bool
 	debugResponse      bool
 	basicAuth          bool
+	basicAuthResponse  bool
 }
 
 // New validates the configuration and returns the middleware. Invalid
@@ -118,6 +128,11 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 		return nil, err
 	}
 
+	basicAuthResponse := true
+	if config.BasicAuthResponse != nil {
+		basicAuthResponse = *config.BasicAuthResponse
+	}
+
 	return &hashedAPIKey{
 		next:               next,
 		headerName:         headerName,
@@ -127,6 +142,7 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 		debug:              config.Debug,
 		debugResponse:      config.DebugResponse,
 		basicAuth:          config.BasicAuth,
+		basicAuthResponse:  basicAuthResponse,
 	}, nil
 }
 
@@ -172,9 +188,11 @@ func (h *hashedAPIKey) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 
 // serveBasic handles a request that carries HTTP Basic credentials: the
 // username is ignored and the password is checked as an API key. Every failure
-// answers with the Basic challenge, like a regular basic auth middleware, so a
-// browser shows its login dialog again. Requests without a Basic Authorization
-// header never call this and keep using the regular key header.
+// answers with the Basic challenge when BasicAuthResponse is enabled (the
+// default), like a regular basic auth middleware, so a browser shows its login
+// dialog again; with BasicAuthResponse disabled the same failures stay plain
+// 401. Requests without a Basic Authorization header never call this and keep
+// using the regular key header.
 func (h *hashedAPIKey) serveBasic(rw http.ResponseWriter, req *http.Request, password string) {
 	if password != "" && len(password) <= maxKeyLength {
 		sum, match := h.matches(password)
@@ -184,7 +202,9 @@ func (h *hashedAPIKey) serveBasic(rw http.ResponseWriter, req *http.Request, pas
 		}
 		h.reportUnknown(rw, sum)
 	}
-	rw.Header().Set(authenticateHeader, h.basicAuthChallenge)
+	if h.basicAuthResponse {
+		rw.Header().Set(authenticateHeader, h.basicAuthChallenge)
+	}
 	unauthorized(rw)
 }
 

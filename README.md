@@ -158,8 +158,9 @@ spec:
 | `keys` | list of strings | — | yes | Accepted hashes in the form `sha256:<64 hex characters>`. At least one is required. |
 | `debug` | bool | `false` | no | Log the SHA-256 hash of an unknown key. The plaintext key is never logged. |
 | `debugResponse` | bool | `false` | no | On an unknown key, return its SHA-256 hash in `X-API-Key-SHA256` as `sha256:<64 hex characters>`. On a missing key header, return `WWW-Authenticate: ApiKey header="<headerName>"`, also when `basicAuth: true`; the Basic challenge is reserved for actual Basic requests. |
-| `basicAuth` | bool | `false` | no | Also accept HTTP Basic authentication: any username, API key as password. Only requests carrying an `Authorization` header with the `Basic` scheme use this path; failure returns `WWW-Authenticate: Basic realm="<basicAuthRealm>"`. Requests without a Basic `Authorization` header (including no `Authorization` at all) keep the normal key-header behavior and never get a Basic challenge. |
-| `basicAuthRealm` | string | `The Doors of Durin, Lord of Moria. Speak, friend, and enter.` | no | Text in the `realm` of the Basic challenge when `basicAuth: true` and an actual Basic request fails authentication (including malformed Basic credentials). Blank falls back to the default; `"` and `\` are escaped; control characters and values over 256 bytes fail at startup. Does not affect status, body, hash header, or logs. |
+| `basicAuth` | bool | `false` | no | Also accept HTTP Basic authentication: any username, API key as password. Only requests carrying an `Authorization` header with the `Basic` scheme use this path; failure returns `WWW-Authenticate: Basic realm="<basicAuthRealm>"` when `basicAuthResponse` is enabled (the default). Requests without a Basic `Authorization` header (including no `Authorization` at all) keep the normal key-header behavior and never get a Basic challenge. |
+| `basicAuthResponse` | bool | `true` | no | Only with `basicAuth: true` on an actual Basic request. `true` (or omitted) sends `WWW-Authenticate: Basic realm="<basicAuthRealm>"` on a failed Basic request or malformed Basic credentials. `false` still accepts and checks Basic credentials and still applies `debug`/`debugResponse`, but suppresses only the Basic challenge. Leaves status, body, hash headers, logs, and the `ApiKey` hint unchanged. |
+| `basicAuthRealm` | string | `The Doors of Durin, Lord of Moria. Speak, friend, and enter.` | no | Text in the `realm` of the Basic challenge when `basicAuth: true`, `basicAuthResponse: true` (default), and an actual Basic request fails authentication (including malformed Basic credentials). Blank falls back to the default; `"` and `\` are escaped; control characters and values over 256 bytes fail at startup. Does not affect status, body, hash header, or logs. |
 
 The hash prefix is lowercase `sha256:`. The 64 hex characters may be lowercase or uppercase. Plaintext keys, other prefixes, truncated hashes, and malformed hex fail at startup. Keys are case-sensitive exact strings; `Key` and `key` are different keys.
 
@@ -218,12 +219,15 @@ http:
       plugin:
         hashedapikey:
           basicAuth: true
+          basicAuthResponse: true
           basicAuthRealm: "The Doors of Durin, Lord of Moria. Speak, friend, and enter."
           keys:
             - "sha256:8d9351ba802199f44187dbbb7d5c7e75ffdda7297b1a0708abc4a82023a8a4f4"
 ```
 
-`basicAuthRealm` is optional. Its default is `The Doors of Durin, Lord of Moria. Speak, friend, and enter.` It is the only standardized text slot in a Basic challenge: HTTP Basic puts it in `WWW-Authenticate: Basic realm="..."`, and browsers show that realm in their login dialog (often prefixed with "The server says:"). A custom response body or extra header would not be displayed in that dialog. The realm does not change the status, the generic `Unauthorized` body, the hash header, or the logs; it only changes the text inside the Basic challenge, and only when `basicAuth` is enabled and an actual `Authorization: Basic ...` request fails authentication (including malformed Basic credentials). Quotes and backslashes are escaped automatically; control characters and values over 256 bytes fail at startup; blank falls back to the default. Requests without a Basic `Authorization` header never receive a Basic challenge.
+`basicAuthResponse` is optional and defaults to `true`, so the Basic challenge is enabled unless you explicitly set it to `false`. With `false`, HTTP Basic credentials are still accepted and checked exactly the same way (and `debug`/`debugResponse` still apply), but neither failed Basic logins nor malformed Basic credentials send `WWW-Authenticate: Basic`; the response is a plain `401 Unauthorized` like other failures. Requests without a Basic `Authorization` header are unaffected. This is useful when Basic credentials come from a non-browser client and you do not want a login prompt.
+
+`basicAuthRealm` is optional. Its default is `The Doors of Durin, Lord of Moria. Speak, friend, and enter.` It is the only standardized text slot in a Basic challenge: HTTP Basic puts it in `WWW-Authenticate: Basic realm="..."`, and browsers show that realm in their login dialog (often prefixed with "The server says:"). A custom response body or extra header would not be displayed in that dialog. The realm does not change the status, the generic `Unauthorized` body, the hash header, or the logs; it only changes the text inside the Basic challenge, and only when `basicAuth` and `basicAuthResponse` are enabled (the latter is the default) and an actual `Authorization: Basic ...` request fails authentication (including malformed Basic credentials). Quotes and backslashes are escaped automatically; control characters and values over 256 bytes fail at startup; blank falls back to the default. Requests without a Basic `Authorization` header never receive a Basic challenge.
 
 The client sends any username and the API key as the password:
 
@@ -236,16 +240,16 @@ Behavior:
 - The username is **ignored**. Only the password (everything after the first `:`) is checked as an API key, exactly like the header value: same SHA-256 hash comparison, 512-byte limit, exact and case-sensitive.
 - A request with an `Authorization: Basic ...` header (scheme case-insensitive) is handled **only** through Basic; `headerName` is ignored for that request, even if both are sent. Malformed Basic credentials never fall back to the key header.
 - Valid password: the request is forwarded unchanged. The `Authorization` header stays on the request.
-- Unknown password: `401 Unauthorized` with the generic body and `WWW-Authenticate: Basic realm="<basicAuthRealm>"`, so a browser shows its login dialog again. The username and password never appear in responses or logs. With `debug: true`, the hash of the password is logged; with `debugResponse: true`, it is also returned in `X-API-Key-SHA256` as usual.
-- Malformed Basic credentials (bad Base64, no colon, empty or oversized password, `Basic` without credentials, an `Authorization` header over 4096 bytes, or more than one `Authorization` header): `401` with the same `Basic` challenge, but no hash header and no log line.
-- **No Basic request** (no `Authorization` header, or another scheme such as `Bearer`): the middleware checks the key header exactly as with `basicAuth: false` and never sends a Basic challenge. If no key header is present and `debugResponse: true`, it still sends `WWW-Authenticate: ApiKey header="<headerName>"`; with `debugResponse: false` it returns a plain `401`. Any key-header value (including an empty or malformed one) likewise keeps normal header behavior.
+- Unknown password: `401 Unauthorized` with the generic body and, when `basicAuthResponse` is enabled (default), `WWW-Authenticate: Basic realm="<basicAuthRealm>"`, so a browser shows its login dialog again. With `basicAuthResponse: false`, the same failure returns only the plain `401` without a challenge. The username and password never appear in responses or logs. With `debug: true`, the hash of the password is logged; with `debugResponse: true`, it is also returned in `X-API-Key-SHA256` as usual.
+- Malformed Basic credentials (bad Base64, no colon, empty or oversized password, `Basic` without credentials, an `Authorization` header over 4096 bytes, or more than one `Authorization` header): `401` with the same `Basic` challenge when `basicAuthResponse` is enabled (default), or without it when `basicAuthResponse: false`; in both cases no hash header and no log line.
+- **No Basic request** (no `Authorization` header, or another scheme such as `Bearer`): the middleware checks the key header exactly as with `basicAuth: false` and never sends a Basic challenge. If no key header is present and `debugResponse: true`, it still sends `WWW-Authenticate: ApiKey header="<headerName>"`; with `debugResponse: false` it returns a plain `401`. Any key-header value (including an empty or malformed one) likewise keeps normal header behavior. `basicAuthResponse: false` does not affect this `ApiKey` hint.
 - With `basicAuth: false` (default), the `Authorization` header is ignored.
 
 Basic authentication only Base64-encodes the credentials; it is **not encryption**. Use it only over HTTPS, and note that proxies, browsers, and backend logs often treat `Authorization` as more sensitive than a custom header. The username carries no identity or roles.
 
 ### Behavior matrix
 
-The options are independent booleans, but the behavior collapses into a small matrix (`D` = `debug`, `R` = `debugResponse`, `B` = `basicAuth`). Request classes: `none` = no key header and no `Authorization` header; `other scheme` = e.g. `Bearer` and no key header; `H+`/`H-`/`H!` = valid/unknown/malformed key header; `B+`/`B-`/`B!` = valid/unknown/malformed Basic password. Every rejection returns `401` with body `Unauthorized`.
+The options are independent booleans, but the behavior collapses into a small matrix (`D` = `debug`, `R` = `debugResponse`, `B` = `basicAuth`, `Q` = `basicAuthResponse`, default `true`). Request classes: `none` = no key header and no `Authorization` header; `other scheme` = e.g. `Bearer` and no key header; `H+`/`H-`/`H!` = valid/unknown/malformed key header; `B+`/`B-`/`B!` = valid/unknown/malformed Basic password. Every rejection returns `401` with body `Unauthorized`.
 
 | Request | `B=false` | `B=true` |
 | :--- | :--- | :--- |
@@ -254,12 +258,12 @@ The options are independent booleans, but the behavior collapses into a small ma
 | `H+` (no Basic header) | 204, forwarded; no challenge/hash/log | same |
 | `H-` (no Basic header) | 401; no challenge; hash only if `R`; log only if `D` | same |
 | `H!` (no Basic header) | 401; no challenge/hash/log | same |
-| `B+` | ignored, same as `none` | 204; no challenge/hash/log |
-| `B-` | ignored, same as `none` | 401; Basic challenge; hash only if `R`; log only if `D` |
-| `B!` | ignored, same as `none` | 401; Basic challenge; no hash/log |
+| `B+` | ignored, same as `none` | 204; no challenge/hash/log (regardless of `Q`) |
+| `B-` | ignored, same as `none` | 401; Basic challenge only if `Q=true`; hash only if `R`; log only if `D` |
+| `B!` | ignored, same as `none` | 401; Basic challenge only if `Q=true`; no hash/log |
 | Basic header + key header | only the key header counts | only Basic counts; key header ignored |
 
-So only `H-`/`B-` produce hash/log output (plus the `none`/`other scheme` ApiKey hint under `R` in both Basic modes), malformed inputs stay silent, and the Basic challenge appears only for `B=true` on an actual Basic request (`B-`/`B!`). Requests without a Basic request never get a Basic challenge, even when neither `Authorization` nor a key header is present. The unit test `TestBehaviourMatrix` checks this matrix across all eight combinations of `D`/`R`/`B`; realm text is tested separately. Adding another boolean option only multiplies the rules it actually affects, not every cell blindly.
+So only `H-`/`B-` produce hash/log output (plus the `none`/`other scheme` ApiKey hint under `R` in both Basic modes), malformed inputs stay silent, and the Basic challenge appears only for `B=true`, `Q=true` (the default), and an actual Basic request (`B-`/`B!`). Setting `basicAuthResponse: false` removes only that Basic challenge; hash/log behavior, Basic login acceptance, and the ApiKey hint remain unchanged. Requests without a Basic request never get a Basic challenge, even when neither `Authorization` nor a key header is present. The unit test `TestBehaviourMatrix` checks this matrix across all eight combinations of `D`/`R`/`B`; realm text and `basicAuthResponse: false` are tested separately. Adding another boolean option only multiplies the rules it actually affects, not every cell blindly.
 
 ## Generating an API key
 
@@ -423,7 +427,7 @@ WWW-Authenticate: ApiKey header="X-API-Key"
 Unauthorized
 ```
 
-The hash in the log and response header applies **only** to an unknown, non-empty, non-oversized key in a single header (or an unknown Basic password), never for valid keys, malformed credentials, missing headers, empty headers, repeated headers, or oversized headers. The `ApiKey` `WWW-Authenticate` challenge applies **only** to a completely missing key header when `debugResponse: true`; it is not sent for empty, repeated, oversized, or unknown keys. With `basicAuth: true`, only an actual Basic request (`Authorization: Basic ...`) gets the `Basic` challenge on failure; requests without a Basic request, including those with neither `Authorization` nor a key header, keep normal header behavior and the `ApiKey` hint under `debugResponse`. No debug option ever exposes a plaintext key, a password, a username, or any configured hash. Disable both in production: the hash of a caller's own key is not a secret to that caller, but it creates a correlation signal in logs and proxies.
+The hash in the log and response header applies **only** to an unknown, non-empty, non-oversized key in a single header (or an unknown Basic password), never for valid keys, malformed credentials, missing headers, empty headers, repeated headers, or oversized headers. The `ApiKey` `WWW-Authenticate` challenge applies **only** to a completely missing key header when `debugResponse: true`; it is not sent for empty, repeated, oversized, or unknown keys. With `basicAuth: true` and `basicAuthResponse: true` (the default), only an actual Basic request (`Authorization: Basic ...`) gets the `Basic` challenge on failure; setting `basicAuthResponse: false` suppresses only that Basic challenge while Basic login, debug output, and non-Basic behavior stay unchanged. Requests without a Basic request, including those with neither `Authorization` nor a key header, keep normal header behavior and the `ApiKey` hint under `debugResponse`. No debug option ever exposes a plaintext key, a password, a username, or any configured hash. Disable both in production: the hash of a caller's own key is not a secret to that caller, but it creates a correlation signal in logs and proxies.
 
 ## Security model and limitations
 
@@ -466,7 +470,7 @@ gofmt -l .
 
 The plugin has no external Go dependencies.
 
-The test suite covers valid and invalid keys, missing and empty headers, multiple configured keys, unknown keys, malformed hashes, wrong prefixes, oversized headers, repeated headers, custom header names, uppercase hex, debug logging, response hash headers, the missing-header `WWW-Authenticate` challenge on and off, and `basicAuth`: arbitrary username, valid/unknown/malformed Basic credentials, Basic precedence over `headerName`, unchanged behavior and no Basic challenge without a Basic request, and leak-free responses and logs.
+The test suite covers valid and invalid keys, missing and empty headers, multiple configured keys, unknown keys, malformed hashes, wrong prefixes, oversized headers, repeated headers, custom header names, uppercase hex, debug logging, response hash headers, the missing-header `WWW-Authenticate` challenge on and off, and `basicAuth`: arbitrary username, valid/unknown/malformed Basic credentials, Basic precedence over `headerName`, unchanged behavior and no Basic challenge without a Basic request, `basicAuthResponse` default/true and explicit false (suppressing only the Basic challenge), and leak-free responses and logs.
 
 ### Docker Compose integration test
 
@@ -479,18 +483,19 @@ docker compose -f compose.test.yml up --abort-on-container-exit --exit-code-from
 docker compose -f compose.test.yml down
 ```
 
-`test/smoke.sh` runs in a `curl` container against four routers covering every combination of `debug` and `debugResponse`, plus two routers with `basicAuth: true` (the default realm and a custom realm with quotes and a backslash):
+`test/smoke.sh` runs in a `curl` container against four routers covering every combination of `debug` and `debugResponse`, plus three routers with `basicAuth: true` (default response/challenge, a custom realm with quotes and a backslash, and `basicAuthResponse: false`):
 
-| Router | `debug` | `debugResponse` | `basicAuth` | `basicAuthRealm` |
-| --- | --- | --- | --- | --- |
-| `/strict` | off | off | off | — |
-| `/debug` | on | off | off | — |
-| `/response` | off | on | off | — |
-| `/both` | on | on | off | — |
-| `/basic` | on | on | on | default |
-| `/realm` | off | off | on | `Say "Mellon" \ now` |
+| Router | `debug` | `debugResponse` | `basicAuth` | `basicAuthResponse` | `basicAuthRealm` |
+| --- | --- | --- | --- | --- | --- |
+| `/strict` | off | off | off | — | — |
+| `/debug` | on | off | off | — | — |
+| `/response` | off | on | off | — | — |
+| `/both` | on | on | off | — | — |
+| `/basic` | on | on | on | default (`true`) | default |
+| `/realm` | off | off | on | default (`true`) | `Say "Mellon" \ now` |
+| `/nochallenge` | on | on | on | `false` | `Never shown realm` |
 
-For every non-basic router it checks an unknown key (exact `X-API-Key-SHA256` header and log line present exactly when the matching option is enabled), a valid key (200, header forwarded, no hash header, no log), and malformed headers (missing, empty, repeated, oversized: generic 401, no hash header, no log). On the `debugResponse` routers, a missing key additionally returns the exact `WWW-Authenticate: ApiKey header="X-API-Key"` challenge; empty, repeated, and oversized headers never return it. On `/basic` it checks valid Basic credentials with arbitrary usernames (200, `Authorization` forwarded, no challenge or log), an unknown password (401 with `WWW-Authenticate: Basic realm="The Doors of Durin, Lord of Moria. Speak, friend, and enter."`, hash header and log hash only, no username or password leak), precedence over a valid `X-API-Key` header, malformed credentials (401 with the Basic challenge, no hash header, no log), and that requests without Basic credentials keep the normal header behavior and `ApiKey` hint. On `/realm` it checks that the custom realm appears escaped in the Basic challenge for unknown and malformed credentials, while valid credentials still pass and requests without Basic credentials never get a Basic challenge. It also checks that the Traefik log never contains plaintext keys, Basic credentials, usernames, or realm text, nor the valid key's hash. The public test key `test-key` (`sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef`) is defined in `test/traefik/dynamic.yml`; do not use it anywhere else.
+For every non-basic router it checks an unknown key (exact `X-API-Key-SHA256` header and log line present exactly when the matching option is enabled), a valid key (200, header forwarded, no hash header, no log), and malformed headers (missing, empty, repeated, oversized: generic 401, no hash header, no log). On the `debugResponse` routers, a missing key additionally returns the exact `WWW-Authenticate: ApiKey header="X-API-Key"` challenge; empty, repeated, and oversized headers never return it. On `/basic` it checks valid Basic credentials with arbitrary usernames (200, `Authorization` forwarded, no challenge or log), an unknown password (401 with `WWW-Authenticate: Basic realm="The Doors of Durin, Lord of Moria. Speak, friend, and enter."`, hash header and log hash only, no username or password leak), precedence over a valid `X-API-Key` header, malformed credentials (401 with the Basic challenge, no hash header, no log), and that requests without Basic credentials keep the normal header behavior and `ApiKey` hint. On `/realm` it checks that the custom realm appears escaped in the Basic challenge for unknown and malformed credentials, while valid credentials still pass and requests without Basic credentials never get a Basic challenge. On `/nochallenge` it checks that valid Basic credentials still pass, unknown passwords still get the hash header and log hash but no `WWW-Authenticate`, malformed credentials get a plain 401 with no hash/challenge/log, and requests without credentials get the `ApiKey` hint. It also checks that the Traefik log never contains plaintext keys, Basic credentials, usernames, or realm text, nor the valid key's hash. The public test key `test-key` (`sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef`) is defined in `test/traefik/dynamic.yml`; do not use it anywhere else.
 
 For manual testing, keep the stack running:
 
