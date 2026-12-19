@@ -408,6 +408,67 @@ assert_no_hash_header "$label"
 assert_no_www_authenticate "$label"
 pass "$label: no Basic challenge without a Basic request"
 
+# /nochallenge: basicAuth=true with basicAuthResponse=false, debug and
+# debugResponse on. Basic credentials still authenticate, but no Basic
+# challenge is ever sent; hash header, logs, and the ApiKey hint are unchanged.
+for credentials in "$BASIC_VALID" "$BASIC_VALID_OTHER_USER"; do
+  label="nochallenge valid credentials ($credentials)"
+  mark="$(log_mark)"
+  status="$(fetch /nochallenge -H "Authorization: $credentials")"
+  assert_status 200 "$status" "$label"
+  assert_no_hash_header "$label"
+  assert_no_www_authenticate "$label"
+  grep -qi "^Authorization: $credentials" "$TMP/body" \
+    || fail "$label: Authorization header was not forwarded"
+  sleep 1
+  new="$(log_since "$mark")"
+  if printf '%s\n' "$new" | grep -Fq "Unknown API key SHA256:"; then
+    fail "$label: unexpected debug log line: $new"
+  fi
+  pass "$label"
+done
+
+label="nochallenge unknown password"
+mark="$(log_mark)"
+status="$(fetch /nochallenge -H "Authorization: $BASIC_UNKNOWN")"
+assert_status 401 "$status" "$label"
+assert_body "Unauthorized" "$label"
+assert_no_www_authenticate "$label"
+assert_hash_header "$BASIC_UNKNOWN_HASH" "$label"
+wait_for_log "$mark" "WARN Unknown API key SHA256: $BASIC_UNKNOWN_HEX" \
+  || fail "$label: debug log line is missing"
+new="$(log_since "$mark")"
+if printf '%s\n' "$new" | grep -Fq "$BASIC_UNKNOWN"; then
+  fail "$label: debug log leaks the Authorization header"
+fi
+pass "$label: hash header and log hash, no Basic challenge"
+
+for bad in "Basic !!!not-base64!!!" "Basic dXNlcjo=" "Basic"; do
+  reject_clean /nochallenge "nochallenge malformed credentials ($bad)" \
+    -H "Authorization: $bad"
+done
+
+label="nochallenge without credentials"
+mark="$(log_mark)"
+status="$(fetch /nochallenge)"
+assert_status 401 "$status" "$label"
+assert_body "Unauthorized" "$label"
+assert_no_hash_header "$label"
+assert_www_authenticate 'ApiKey header="X-API-Key"' "$label"
+sleep 1
+new="$(log_since "$mark")"
+if printf '%s\n' "$new" | grep -Fq "Unknown API key SHA256:"; then
+  fail "$label: unexpected debug log line: $new"
+fi
+pass "$label: ApiKey hint, no Basic challenge"
+
+label="nochallenge valid key header"
+status="$(fetch /nochallenge -H "X-API-Key: $VALID_KEY")"
+assert_status 200 "$status" "$label"
+assert_no_hash_header "$label"
+assert_no_www_authenticate "$label"
+pass "$label"
+
 # Header names are case-insensitive.
 status="$(fetch /strict -H "x-api-key: $VALID_KEY")"
 assert_status 200 "$status" "lowercase header name"
@@ -417,7 +478,8 @@ pass "custom capitalization of X-API-Key is accepted"
 for secret in "$VALID_KEY" "$OTHER_KEY" \
   "$OTHER_KEY-strict" "$OTHER_KEY-debug" "$OTHER_KEY-response" "$OTHER_KEY-both" \
   "dXNlcjp0ZXN0LWtleQ==" "Ym9iOnRlc3Qta2V5" "YWxpY2U6d3Jvbmcta2V5" \
-  "d3Jvbmcta2V5" "alice" "Mellon" "Say \"Mellon\""; do
+  "d3Jvbmcta2V5" "alice" "Mellon" "Say \"Mellon\"" \
+  "Never shown realm"; do
   if grep -Fq "$secret" "$LOG_FILE"; then
     fail "Traefik log leaks plaintext key '$secret'"
   fi

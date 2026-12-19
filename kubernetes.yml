@@ -52,7 +52,18 @@
 #            Requires HTTPS; the Authorization header is forwarded to the
 #            backend.
 #
-# basicAuthRealm: Only used with basicAuth: true. Text shown by browsers in
+# basicAuthResponse: Default: true. Only matters with basicAuth: true and an
+#            actual Basic request. When true (or omitted), a failed Basic
+#            login or malformed Basic credentials get
+#            `WWW-Authenticate: Basic realm="..."` as described above. When
+#            false, Basic credentials are still accepted and checked (and
+#            debug/debugResponse still apply), but no Basic challenge is sent:
+#            the response is a plain 401. Requests without a Basic
+#            Authorization header keep normal behavior, including the ApiKey
+#            hint under debugResponse.
+#
+# basicAuthRealm: Only used with basicAuth: true, basicAuthResponse: true
+#            (default), and an actual Basic request. Text shown by browsers in
 #            the Basic login dialog (`WWW-Authenticate: Basic realm="..."`) on
 #            failed actual Basic authentication. Default: "The Doors of Durin,
 #            Lord of Moria. Speak, friend, and enter." Blank uses the default;
@@ -81,7 +92,8 @@ spec:
       debug: false            # true: log the hash of an unknown key.
       debugResponse: false    # true: return the hash in X-API-Key-SHA256; missing header => WWW-Authenticate hint.
       basicAuth: false        # true: also accept Authorization: Basic with any username and the API key as password.
-      basicAuthRealm: "The kubes don't know you."  # Basic challenge realm text (dialog hint).
+      basicAuthResponse: true # true (default): send the Basic challenge on failed Basic auth; false: plain 401.
+      basicAuthRealm: "The kubes don't know you."  # Basic challenge realm text (dialog hint; only if response enabled).
       keys:
         # Example hash only (plaintext: replace-me-with-your-own-key).
         - "sha256:8d9351ba802199f44187dbbb7d5c7e75ffdda7297b1a0708abc4a82023a8a4f4"
