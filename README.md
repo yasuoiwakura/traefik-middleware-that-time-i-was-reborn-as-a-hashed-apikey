@@ -158,6 +158,7 @@ spec:
 | `keys` | list of strings | — | yes | Accepted hashes in the form `sha256:<64 hex characters>`. At least one is required. |
 | `debug` | bool | `false` | no | Log the SHA-256 hash of an unknown key. The plaintext key is never logged. |
 | `debugResponse` | bool | `false` | no | On an unknown key, return its SHA-256 hash in `X-API-Key-SHA256` as `sha256:<64 hex characters>`. On a missing key header, return `WWW-Authenticate: ApiKey header="<headerName>"`. |
+| `basicAuth` | bool | `false` | no | Also accept HTTP Basic authentication: any username, API key as password. On failure, return `WWW-Authenticate: Basic realm="hashedapikey"`. |
 
 The hash prefix is lowercase `sha256:`. The 64 hex characters may be lowercase or uppercase. Plaintext keys, other prefixes, truncated hashes, and malformed hex fail at startup. Keys are case-sensitive exact strings; `Key` and `key` are different keys.
 
@@ -204,6 +205,39 @@ WWW-Authenticate: ApiKey header="X-API-Key"
 ```
 
 For a custom `headerName`, the configured name appears in the challenge, e.g. `WWW-Authenticate: ApiKey header="X-Custom-Key"`. The challenge is not sent for empty, repeated, oversized, or unknown keys, and never when `debugResponse` is `false`.
+
+## HTTP Basic authentication (optional)
+
+Set `basicAuth: true` if a client or browser can only send HTTP Basic credentials:
+
+```yaml
+http:
+  middlewares:
+    hashed-apikey-auth:
+      plugin:
+        hashedapikey:
+          basicAuth: true
+          keys:
+            - "sha256:8d9351ba802199f44187dbbb7d5c7e75ffdda7297b1a0708abc4a82023a8a4f4"
+```
+
+The client sends any username and the API key as the password:
+
+```sh
+curl -i -u 'any-user:7xK9mP2qR8vN4wY6aB3cD5eF1gH0jL2z' https://api.example.com/api/resource
+```
+
+Behavior:
+
+- The username is **ignored**. Only the password (everything after the first `:`) is checked as an API key, exactly like the header value: same SHA-256 hash comparison, 512-byte limit, exact and case-sensitive.
+- A request with an `Authorization: Basic ...` header (scheme case-insensitive) is handled **only** through Basic; `headerName` is ignored for that request, even if both are sent. Malformed Basic credentials never fall back to the key header.
+- Valid password: the request is forwarded unchanged. The `Authorization` header stays on the request.
+- Unknown password: `401 Unauthorized` with the generic body and `WWW-Authenticate: Basic realm="hashedapikey"`, so a browser shows its login dialog again. The username and password never appear in responses or logs. With `debug: true`, the hash of the password is logged; with `debugResponse: true`, it is also returned in `X-API-Key-SHA256` as usual.
+- Malformed Basic credentials (bad Base64, no colon, empty or oversized password, `Basic` without credentials, an `Authorization` header over 4096 bytes, or more than one `Authorization` header): `401` with the same `Basic` challenge, but no hash header and no log line.
+- **No Basic request** (no `Authorization` header, or another scheme such as `Bearer`): the middleware behaves exactly as without `basicAuth` and uses `headerName`. It never sends a `Basic` challenge in that case; with `debugResponse: true`, a missing key header still gets `WWW-Authenticate: ApiKey header="<headerName>"`.
+- With `basicAuth: false` (default), the `Authorization` header is ignored.
+
+Basic authentication only Base64-encodes the credentials; it is **not encryption**. Use it only over HTTPS, and note that proxies, browsers, and backend logs often treat `Authorization` as more sensitive than a custom header. The username carries no identity or roles.
 
 ## Generating an API key
 
@@ -367,7 +401,7 @@ WWW-Authenticate: ApiKey header="X-API-Key"
 Unauthorized
 ```
 
-The hash in the log and response header applies **only** to an unknown, non-empty, non-oversized key in a single header. They never fire for valid keys, missing headers, empty headers, repeated headers, or oversized headers. The `WWW-Authenticate` challenge applies **only** to a completely missing key header when `debugResponse: true`; it is not sent for empty, repeated, oversized, or unknown keys. No debug option ever exposes the plaintext key or any configured hash. Disable both in production: the hash of a caller's own key is not a secret to that caller, but it creates a correlation signal in logs and proxies.
+The hash in the log and response header applies **only** to an unknown, non-empty, non-oversized key in a single header (or an unknown Basic password), never for valid keys, malformed credentials, missing headers, empty headers, repeated headers, or oversized headers. The `ApiKey` `WWW-Authenticate` challenge applies **only** to a completely missing key header when `debugResponse: true`; it is not sent for empty, repeated, oversized, or unknown keys. With `basicAuth: true`, a failed Basic request always gets the `Basic` challenge, independent of `debugResponse`. No debug option ever exposes a plaintext key, a password, a username, or any configured hash. Disable both in production: the hash of a caller's own key is not a secret to that caller, but it creates a correlation signal in logs and proxies.
 
 ## Security model and limitations
 
@@ -391,7 +425,8 @@ This middleware is intentionally small. Understand what it does and does not pro
 - **No rate limiting.** Online guessing is limited only by your infrastructure. Add rate limiting at Traefik or upstream if you need it.
 - **No DoS protection.** The check is deliberately cheap: SHA-256, not a password KDF, so each request costs about the same as the HTTP handling around it and the plugin is not an amplification vector. An attacker can still flood the route; `debug: true` adds a log line per unknown key, so keep it off in production. Add rate limiting at Traefik or upstream.
 - **No key expiry.** Rotation and revocation are manual configuration changes.
-- **The header is forwarded to the backend.** If the backend or an intermediate proxy logs headers, the plaintext key may end up in those logs. Traefik access logs do not include request headers by default, but check your configuration. Do not put API keys in URLs or query strings.
+- **The header is forwarded to the backend.** If the backend or an intermediate proxy logs headers, the plaintext key may end up in those logs. Traefik access logs do not include request headers by default, but check your configuration. Do not put API keys in URLs or query strings. The same applies to `Authorization` with `basicAuth: true`.
+- **Basic authentication is not encryption and gives no identity.** It Base64-encodes `username:password`, so HTTPS is mandatory. The username is ignored; anyone with the API key is authenticated regardless of the username, and there are no roles, scopes, audit trails, or per-user revocation.
 - **The hash list is visible to anyone who can read the configuration.** Treat the repository and the Traefik configuration as sensitive. A hash does not reveal a high-entropy key, but it does reveal that a key exists.
 - **Git history is forever.** If a plaintext key was ever committed, rotate it; deleting it from the current file does not remove it from history. Hashes in history are harmless for high-entropy keys, but the key itself is not.
 - **Debug mode is for onboarding.** `debug` intentionally logs and `debugResponse` intentionally returns the hash of unknown keys. Turn both off when you are done.
@@ -409,7 +444,7 @@ gofmt -l .
 
 The plugin has no external Go dependencies.
 
-The test suite covers valid and invalid keys, missing and empty headers, multiple configured keys, unknown keys, malformed hashes, wrong prefixes, oversized headers, repeated headers, custom header names, uppercase hex, and debug logging, response hash headers, and the missing-header `WWW-Authenticate` challenge on and off.
+The test suite covers valid and invalid keys, missing and empty headers, multiple configured keys, unknown keys, malformed hashes, wrong prefixes, oversized headers, repeated headers, custom header names, uppercase hex, debug logging, response hash headers, the missing-header `WWW-Authenticate` challenge on and off, and `basicAuth`: arbitrary username, valid/unknown/malformed Basic credentials, Basic precedence over `headerName`, unchanged behavior without a Basic request, and leak-free responses and logs.
 
 ### Docker Compose integration test
 
@@ -422,16 +457,17 @@ docker compose -f compose.test.yml up --abort-on-container-exit --exit-code-from
 docker compose -f compose.test.yml down
 ```
 
-`test/smoke.sh` runs in a `curl` container against four routers, one per combination of `debug` and `debugResponse`:
+`test/smoke.sh` runs in a `curl` container against four routers, one per combination of `debug` and `debugResponse`, plus a fifth router with `basicAuth: true`:
 
-| Router | `debug` | `debugResponse` |
-| --- | --- | --- |
-| `/strict` | off | off |
-| `/debug` | on | off |
-| `/response` | off | on |
-| `/both` | on | on |
+| Router | `debug` | `debugResponse` | `basicAuth` |
+| --- | --- | --- | --- |
+| `/strict` | off | off | off |
+| `/debug` | on | off | off |
+| `/response` | off | on | off |
+| `/both` | on | on | off |
+| `/basic` | on | on | on |
 
-For every router it checks an unknown key (exact `X-API-Key-SHA256` header and log line present exactly when the matching option is enabled), a valid key (200, header forwarded, no hash header, no log), and malformed headers (missing, empty, repeated, oversized: generic 401, no hash header, no log). On the `debugResponse` routers, a missing key additionally returns the exact `WWW-Authenticate: ApiKey header="X-API-Key"` challenge; empty, repeated, and oversized headers never return it. It also checks that the Traefik log never contains plaintext keys or the valid key's hash. The public test key `test-key` (`sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef`) is defined in `test/traefik/dynamic.yml`; do not use it anywhere else.
+For every non-basic router it checks an unknown key (exact `X-API-Key-SHA256` header and log line present exactly when the matching option is enabled), a valid key (200, header forwarded, no hash header, no log), and malformed headers (missing, empty, repeated, oversized: generic 401, no hash header, no log). On the `debugResponse` routers, a missing key additionally returns the exact `WWW-Authenticate: ApiKey header="X-API-Key"` challenge; empty, repeated, and oversized headers never return it. On `/basic` it checks valid Basic credentials with arbitrary usernames (200, `Authorization` forwarded, no challenge or log), an unknown password (401 with `WWW-Authenticate: Basic realm="hashedapikey"`, hash header and log hash only, no username or password leak), precedence over a valid `X-API-Key` header, malformed credentials (401 with the Basic challenge, no hash header, no log), and that requests without Basic credentials keep the normal header behavior and `ApiKey` hint. It also checks that the Traefik log never contains plaintext keys, Basic credentials or usernames, or the valid key's hash. The public test key `test-key` (`sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef`) is defined in `test/traefik/dynamic.yml`; do not use it anywhere else.
 
 For manual testing, keep the stack running:
 
@@ -439,6 +475,8 @@ For manual testing, keep the stack running:
 docker compose -f compose.test.yml up -d traefik whoami
 curl -i -H 'X-API-Key: test-key' http://localhost:8088/strict
 curl -i -H 'X-API-Key: wrong-key' http://localhost:8088/debug
+curl -i -u 'any-user:test-key' http://localhost:8088/basic
+curl -i -u 'any-user:wrong-key' http://localhost:8088/basic
 docker compose -f compose.test.yml exec traefik cat /logs/traefik.log
 docker compose -f compose.test.yml down
 ```

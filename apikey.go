@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -20,10 +21,16 @@ const (
 	responseHashHeader = "X-API-Key-SHA256"
 	authenticateHeader = "WWW-Authenticate"
 	hashPrefix         = "sha256:"
+	basicAuthScheme    = "Basic"
+	basicAuthChallenge = `Basic realm="hashedapikey"`
 
 	// maxKeyLength bounds the header value before it is hashed. Real keys are
 	// short (32 characters by default); anything larger is rejected as abuse.
 	maxKeyLength = 512
+
+	// maxBasicAuthHeaderLength bounds the raw Authorization header before it is
+	// decoded, so a huge username cannot force a large allocation.
+	maxBasicAuthHeaderLength = 4096
 )
 
 // Config is the middleware configuration.
@@ -45,6 +52,13 @@ type Config struct {
 	// and adds a WWW-Authenticate challenge naming the expected header when the
 	// API key header is missing. Keep this disabled in production.
 	DebugResponse bool `json:"debugResponse,omitempty"`
+
+	// BasicAuth also accepts HTTP Basic authentication. The username is ignored
+	// and the password is checked as an API key. When enabled, a request that
+	// carries a Basic Authorization header is handled only through that header;
+	// requests without one keep using HeaderName. Keep this disabled unless a
+	// client requires Basic authentication.
+	BasicAuth bool `json:"basicAuth,omitempty"`
 }
 
 // CreateConfig returns the default configuration.
@@ -61,6 +75,7 @@ type hashedAPIKey struct {
 	digests         [][sha256.Size]byte
 	debug           bool
 	debugResponse   bool
+	basicAuth       bool
 }
 
 // New validates the configuration and returns the middleware. Invalid
@@ -87,11 +102,19 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 		digests:         digests,
 		debug:           config.Debug,
 		debugResponse:   config.DebugResponse,
+		basicAuth:       config.BasicAuth,
 	}, nil
 }
 
 // ServeHTTP authenticates the request and forwards it on success.
 func (h *hashedAPIKey) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
+	if h.basicAuth {
+		if password, ok := basicPassword(req.Header); ok {
+			h.serveBasic(rw, req, password)
+			return
+		}
+	}
+
 	values := req.Header.Values(h.headerName)
 	if len(values) == 0 {
 		if h.debugResponse {
@@ -113,27 +136,90 @@ func (h *hashedAPIKey) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	sum := sha256.Sum256([]byte(key))
-	match := 0
-	for _, digest := range h.digests {
-		match |= subtle.ConstantTimeCompare(sum[:], digest[:])
-	}
-
-	if match != 1 {
-		hash := hashPrefix + hex.EncodeToString(sum[:])
-		if h.debug {
-			// Use the package-level logger: Yaegi (the Traefik plugin
-			// interpreter) cannot assign log.Default() to a *log.Logger field.
-			log.Printf("WARN Unknown API key SHA256: %s", hex.EncodeToString(sum[:]))
-		}
-		if h.debugResponse {
-			rw.Header().Set(responseHashHeader, hash)
-		}
+	sum, match := h.matches(key)
+	if !match {
+		h.reportUnknown(rw, sum)
 		unauthorized(rw)
 		return
 	}
 
 	h.next.ServeHTTP(rw, req)
+}
+
+// serveBasic handles a request that carries HTTP Basic credentials: the
+// username is ignored and the password is checked as an API key. Every failure
+// answers with the Basic challenge, like a regular basic auth middleware, so a
+// browser shows its login dialog again. It never applies to requests without a
+// Basic Authorization header (those keep the normal header behaviour).
+func (h *hashedAPIKey) serveBasic(rw http.ResponseWriter, req *http.Request, password string) {
+	if password != "" && len(password) <= maxKeyLength {
+		sum, match := h.matches(password)
+		if match {
+			h.next.ServeHTTP(rw, req)
+			return
+		}
+		h.reportUnknown(rw, sum)
+	}
+	rw.Header().Set(authenticateHeader, basicAuthChallenge)
+	unauthorized(rw)
+}
+
+// matches hashes key and compares the digest with every configured hash in
+// constant time.
+func (h *hashedAPIKey) matches(key string) ([sha256.Size]byte, bool) {
+	sum := sha256.Sum256([]byte(key))
+	match := 0
+	for _, digest := range h.digests {
+		match |= subtle.ConstantTimeCompare(sum[:], digest[:])
+	}
+	return sum, match == 1
+}
+
+// reportUnknown applies the debug options to an unknown, non-empty key.
+func (h *hashedAPIKey) reportUnknown(rw http.ResponseWriter, sum [sha256.Size]byte) {
+	if h.debug {
+		// Use the package-level logger: Yaegi (the Traefik plugin
+		// interpreter) cannot assign log.Default() to a *log.Logger field.
+		log.Printf("WARN Unknown API key SHA256: %s", hex.EncodeToString(sum[:]))
+	}
+	if h.debugResponse {
+		rw.Header().Set(responseHashHeader, hashPrefix+hex.EncodeToString(sum[:]))
+	}
+}
+
+// basicPassword reports whether the request carries a Basic Authorization
+// header and, if so, returns the password part after the first colon. The
+// username is ignored and the password may contain further colons. A repeated
+// or malformed Basic header still counts as a Basic request with an empty
+// password, so the caller answers with a challenge instead of falling back to
+// the API key header.
+func basicPassword(header http.Header) (string, bool) {
+	values := header.Values("Authorization")
+	for _, value := range values {
+		scheme := value
+		rest := ""
+		if i := strings.IndexByte(value, ' '); i >= 0 {
+			scheme = value[:i]
+			rest = strings.TrimSpace(value[i+1:])
+		}
+		if !strings.EqualFold(scheme, basicAuthScheme) {
+			continue
+		}
+		if len(values) != 1 || len(value) > maxBasicAuthHeaderLength || rest == "" {
+			return "", true
+		}
+		decoded, err := base64.StdEncoding.DecodeString(rest)
+		if err != nil {
+			return "", true
+		}
+		credentials := string(decoded)
+		i := strings.IndexByte(credentials, ':')
+		if i < 0 {
+			return "", true
+		}
+		return credentials[i+1:], true
+	}
+	return "", false
 }
 
 // unauthorized sends a generic 401 without revealing which check failed.

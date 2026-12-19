@@ -6,6 +6,8 @@
 #   /debug    debug=true,  debugResponse=false
 #   /response debug=false, debugResponse=true
 #   /both     debug=true,  debugResponse=true
+# A fifth router enables Basic authentication alongside the debug options:
+#   /basic    basicAuth=true, debug=true, debugResponse=true
 http:
   middlewares:
     hashed-apikey-strict:
@@ -48,6 +50,17 @@ http:
             # sha256("test-key")
             - "sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
 
+    hashed-apikey-basic:
+      plugin:
+        hashedapikey:
+          headerName: X-API-Key
+          debug: true
+          debugResponse: true
+          basicAuth: true
+          keys:
+            # sha256("test-key")
+            - "sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
+
   routers:
     api-strict:
       rule: PathPrefix(`/strict`)
@@ -71,6 +84,12 @@ http:
       rule: PathPrefix(`/both`)
       middlewares:
         - hashed-apikey-both
+      service: whoami
+
+    api-basic:
+      rule: PathPrefix(`/basic`)
+      middlewares:
+        - hashed-apikey-basic
       service: whoami
 
   services:

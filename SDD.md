@@ -44,6 +44,30 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
    konfigurierten Header-Namen, z. B. `X-API-Key`), ohne Hash-Header und ohne
    Log. Bei leerem, mehrfachem, übergroßem oder unbekanntem Key wird dieser
    Challenge-Header nicht gesetzt.
+7. Mit `basicAuth: true` wird zusätzlich HTTP Basic Authentication akzeptiert:
+   - Enthält der Request einen `Authorization`-Header mit Schema `Basic`
+     (Groß-/Kleinschreibung egal), wird er ausschließlich darüber
+     authentifiziert; `headerName` bleibt dann unberücksichtigt (Basic hat
+     Vorrang, auch bei gleichzeitig gesendetem Key-Header).
+   - Der Benutzername ist beliebig und wird ignoriert. Das Passwort ist alles
+     nach dem ersten `:` (weitere `:` bleiben erhalten) und wird wie ein
+     API-Key behandelt: Base64 strikt dekodiert, nicht leer, höchstens 512
+     Bytes, SHA-256-Vergleich wie oben.
+   - Treffer: Request wird unverändert weitergeleitet.
+   - Unbekanntes Passwort: generischer `401`-Body, `WWW-Authenticate: Basic
+     realm="hashedapikey"` (damit ein Browser die Eingabemaske zeigt) sowie
+     die Debug-Optionen für den Passwort-Hash wie oben (`debug` loggt den
+     Hash, `debugResponse` setzt `X-API-Key-SHA256`). Benutzername und
+     Passwort werden nie geloggt oder in Antworten genannt.
+   - Ungültige Basic-Credentials (kaputtes Base64, fehlender Doppelpunkt,
+     leeres oder zu langes Passwort, `Basic` ohne Credentials, zu langer
+     `Authorization`-Header > 4096 Bytes, mehr als ein `Authorization`-Header)
+     ergeben `401` mit `Basic`-Challenge, aber ohne Hash-Header und ohne Log.
+   - Kommt kein Basic-Request (kein `Authorization`-Header oder anderes
+     Schema), bleibt das Verhalten wie ohne `basicAuth`; es wird nie eine
+     `Basic`-Challenge gesetzt. Bei fehlendem Key-Header gilt weiterhin
+     `debugResponse` mit `ApiKey header="<headerName>"`.
+   - Mit `basicAuth: false` (Default) wird `Authorization` komplett ignoriert.
 
 ## 4. Konfiguration
 
@@ -53,6 +77,7 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
 | `keys` | []string | – | Pflicht, mindestens ein Eintrag; Format `sha256:<64 Hex-Zeichen>` |
 | `debug` | bool | `false` | Nur für Onboarding, nicht für Produktion |
 | `debugResponse` | bool | `false` | Hash unbekannter Keys im Header `X-API-Key-SHA256`; bei fehlendem Header `WWW-Authenticate: ApiKey header="<headerName>"`; nur für Onboarding |
+| `basicAuth` | bool | `false` | Zusätzlich HTTP Basic Auth: Benutzername beliebig, Passwort = API-Key; bei Fehlschlag `WWW-Authenticate: Basic realm="hashedapikey"`; nur für Clients, die Basic Auth benötigen |
 
 - Präfix muss exakt kleingeschrieben `sha256:` sein.
 - Hex-Zeichen dürfen groß oder klein sein.
@@ -68,6 +93,10 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
   konfigurierten Hash oder Klartext-Key. Bei fehlendem Header und
   `debugResponse: true` wird nur der konfigurierte Header-Name im
   `WWW-Authenticate`-Challenge genannt.
+- Mit `basicAuth: true` werden Benutzername und Passwort nie geloggt, nie in
+  Antwort-Headern oder -Bodies genannt; geloggt/zurückgegeben wird höchstens
+  der SHA-256-Hash des Passworts. Basic Auth überträgt Zugangsdaten nur
+  Base64-kodiert, setzt also zwingend HTTPS voraus (siehe `README.md`).
 - SHA-256 dient nur als Verifier für zufällige, hoch-entropische Keys.
 - TLS, Rate-Limiting, Key-Rotation und Replay-Schutz liegen außerhalb der
   Middleware (siehe `README.md`).
@@ -82,7 +111,11 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
   Plugin-/Konfigurationsänderungen mitgepflegt werden und alle vier
   Kombinationen von `debug`/`debugResponse` inklusive Header- und
   Log-Präsenz/-Abwesenheit, `WWW-Authenticate`-Challenge bei fehlendem Header
-  sowie Klartext-Leak-Freiheit prüfen.
+  sowie Klartext-Leak-Freiheit prüfen. Bei `basicAuth` zusätzlich gültige
+  Basic-Credentials mit beliebigem Benutzernamen, unbekanntes/malformed
+  Passwort mit `Basic`-Challenge, Vorrang von Basic vor `headerName`,
+  unverändertes Verhalten ohne Basic-Request sowie Leak-Freiheit von
+  Benutzername, Passwort und `Authorization`-Header.
 - Verhalten nur zusammen mit passenden Tests ändern.
 - Dokumentation (`README.md`) bei Verhaltens- oder Konfigurationsänderungen
   aktualisieren.
