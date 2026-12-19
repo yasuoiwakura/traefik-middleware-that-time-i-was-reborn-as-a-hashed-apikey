@@ -53,6 +53,8 @@ Client ── X-API-Key: <key> ──> Traefik ──> hashedapikey ──> Serv
 
 There is no state, no database, no network call, and no third-party dependency.
 
+The per-request cost is one SHA-256 over the received value (at most 512 bytes) plus one constant-time comparison per configured hash. There is no network call, no state, and no lock. Work is constant in the attacker-controlled input and grows only with the number of hashes in `keys`, so keep that list reasonably sized.
+
 ## Installation
 
 Add the plugin to the Traefik **static** configuration:
@@ -387,6 +389,7 @@ This middleware is intentionally small. Understand what it does and does not pro
 - **A key is a bearer token.** Anyone who has it can use it. There is no challenge-response, nonce, replay protection, or client binding.
 - **No per-key identity.** All valid keys are equivalent. There are no roles, scopes, users, or audit trails.
 - **No rate limiting.** Online guessing is limited only by your infrastructure. Add rate limiting at Traefik or upstream if you need it.
+- **No DoS protection.** The check is deliberately cheap: SHA-256, not a password KDF, so each request costs about the same as the HTTP handling around it and the plugin is not an amplification vector. An attacker can still flood the route; `debug: true` adds a log line per unknown key, so keep it off in production. Add rate limiting at Traefik or upstream.
 - **No key expiry.** Rotation and revocation are manual configuration changes.
 - **The header is forwarded to the backend.** If the backend or an intermediate proxy logs headers, the plaintext key may end up in those logs. Traefik access logs do not include request headers by default, but check your configuration. Do not put API keys in URLs or query strings.
 - **The hash list is visible to anyone who can read the configuration.** Treat the repository and the Traefik configuration as sensitive. A hash does not reveal a high-entropy key, but it does reveal that a key exists.
