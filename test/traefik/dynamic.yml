@@ -6,10 +6,11 @@
 #   /debug    debug=true,  debugResponse=false
 #   /response debug=false, debugResponse=true
 #   /both     debug=true,  debugResponse=true
-# A fifth router enables Basic authentication alongside the debug options:
-#   /basic    basicAuth=true, debug=true, debugResponse=true, default realm
-# A sixth router uses a custom Basic realm (with quotes and a backslash):
-#   /realm    basicAuth=true, debug=false, debugResponse=false, custom realm
+# Three routers enable Basic authentication alongside the debug options:
+#   /basic        basicAuth=true, debug=true, debugResponse=true, default realm
+#   /realm        basicAuth=true, debug=false, debugResponse=false, custom realm
+#   /nochallenge  basicAuth=true, basicAuthResponse=false, debug=true,
+#                 debugResponse=true, custom realm (never sent)
 http:
   middlewares:
     hashed-apikey-strict:
@@ -76,6 +77,19 @@ http:
             # sha256("test-key")
             - "sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
 
+    hashed-apikey-nochallenge:
+      plugin:
+        hashedapikey:
+          headerName: X-API-Key
+          debug: true
+          debugResponse: true
+          basicAuth: true
+          basicAuthResponse: false
+          basicAuthRealm: 'Never shown realm'
+          keys:
+            # sha256("test-key")
+            - "sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef"
+
   routers:
     api-strict:
       rule: PathPrefix(`/strict`)
@@ -111,6 +125,12 @@ http:
       rule: PathPrefix(`/realm`)
       middlewares:
         - hashed-apikey-realm
+      service: whoami
+
+    api-nochallenge:
+      rule: PathPrefix(`/nochallenge`)
+      middlewares:
+        - hashed-apikey-nochallenge
       service: whoami
 
   services:
