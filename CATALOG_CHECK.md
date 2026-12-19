@@ -30,7 +30,7 @@ Catalog-Poll verarbeitet).
 ### 1. Über Traefik
 
 Die statische Konfiguration aus [`traefik.yml`](traefik.yml) verwenden
-(`experimental.plugins` mit `moduleName` und `version: v0.1.6`) und Traefik
+(`experimental.plugins` mit `moduleName` und `version: v0.1.4`) und Traefik
 starten. In den Traefik-Logs prüfen, ob das Plugin heruntergeladen und geladen
 wird oder ob `Unknown plugin` erscheint.
 
@@ -52,7 +52,7 @@ manuellen Antrag. Derzeit erfüllt:
 - [x] GitHub-Topic `traefik-plugin` gesetzt
 - [x] `.traefik.yml` mit gültigem `testData` vorhanden
 - [x] `go.mod` vorhanden
-- [x] Git-Tag `v0.1.6` vorhanden
+- [x] Git-Tag `v0.1.4` vorhanden
 - [x] Kein Katalog-Validierungsissue im Repository
 
 ## Bis zur Listung
