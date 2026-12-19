@@ -18,6 +18,7 @@ import (
 const (
 	defaultHeaderName  = "X-API-Key"
 	responseHashHeader = "X-API-Key-SHA256"
+	authenticateHeader = "WWW-Authenticate"
 	hashPrefix         = "sha256:"
 
 	// maxKeyLength bounds the header value before it is hashed. Real keys are
@@ -40,8 +41,9 @@ type Config struct {
 	Debug bool `json:"debug,omitempty"`
 
 	// DebugResponse returns the SHA-256 hash of an unknown key in the response
-	// header X-API-Key-SHA256, in the same "sha256:<hex>" form accepted in Keys.
-	// Keep this disabled in production.
+	// header X-API-Key-SHA256, in the same "sha256:<hex>" form accepted in Keys,
+	// and adds a WWW-Authenticate challenge naming the expected header when the
+	// API key header is missing. Keep this disabled in production.
 	DebugResponse bool `json:"debugResponse,omitempty"`
 }
 
@@ -53,11 +55,12 @@ func CreateConfig() *Config {
 }
 
 type hashedAPIKey struct {
-	next          http.Handler
-	headerName    string
-	digests       [][sha256.Size]byte
-	debug         bool
-	debugResponse bool
+	next            http.Handler
+	headerName      string
+	challengeHeader string
+	digests         [][sha256.Size]byte
+	debug           bool
+	debugResponse   bool
 }
 
 // New validates the configuration and returns the middleware. Invalid
@@ -67,7 +70,7 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 		return nil, errors.New("configuration is nil")
 	}
 
-	headerName, err := normalizeHeaderName(config.HeaderName)
+	headerName, challengeHeader, err := normalizeHeaderName(config.HeaderName)
 	if err != nil {
 		return nil, err
 	}
@@ -78,17 +81,27 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 	}
 
 	return &hashedAPIKey{
-		next:          next,
-		headerName:    headerName,
-		digests:       digests,
-		debug:         config.Debug,
-		debugResponse: config.DebugResponse,
+		next:            next,
+		headerName:      headerName,
+		challengeHeader: challengeHeader,
+		digests:         digests,
+		debug:           config.Debug,
+		debugResponse:   config.DebugResponse,
 	}, nil
 }
 
 // ServeHTTP authenticates the request and forwards it on success.
 func (h *hashedAPIKey) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	values := req.Header.Values(h.headerName)
+	if len(values) == 0 {
+		if h.debugResponse {
+			// Hint which request header carries the key. The token has already
+			// been validated, so it is safe inside the quoted parameter.
+			rw.Header().Set(authenticateHeader, `ApiKey header="`+h.challengeHeader+`"`)
+		}
+		unauthorized(rw)
+		return
+	}
 	if len(values) != 1 {
 		unauthorized(rw)
 		return
@@ -128,15 +141,15 @@ func unauthorized(rw http.ResponseWriter) {
 	http.Error(rw, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 }
 
-func normalizeHeaderName(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return defaultHeaderName, nil
+func normalizeHeaderName(name string) (string, string, error) {
+	display := strings.TrimSpace(name)
+	if display == "" {
+		display = defaultHeaderName
 	}
-	if !isToken(name) {
-		return "", fmt.Errorf("invalid headerName %q", name)
+	if !isToken(display) {
+		return "", "", fmt.Errorf("invalid headerName %q", name)
 	}
-	return http.CanonicalHeaderKey(name), nil
+	return http.CanonicalHeaderKey(display), display, nil
 }
 
 // parseKeys validates every configured hash and decodes it into raw bytes.

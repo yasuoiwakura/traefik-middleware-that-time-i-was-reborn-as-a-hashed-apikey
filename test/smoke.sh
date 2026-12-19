@@ -67,6 +67,19 @@ assert_hash_header() {
   [ "$got" = "$want" ] || fail "$label: X-API-Key-SHA256 = '$got', want '$want'"
 }
 
+assert_no_www_authenticate() {
+  label="$1"
+  value="$(header_value WWW-Authenticate)"
+  [ -z "$value" ] || fail "$label: unexpected WWW-Authenticate header '$value'"
+}
+
+assert_www_authenticate() {
+  want="$1"
+  label="$2"
+  got="$(header_value WWW-Authenticate)"
+  [ "$got" = "$want" ] || fail "$label: WWW-Authenticate = '$got', want '$want'"
+}
+
 log_mark() {
   wc -l < "$LOG_FILE" | tr -d ' '
 }
@@ -115,6 +128,7 @@ reject_clean() {
   assert_status 401 "$status" "$label"
   assert_body "Unauthorized" "$label"
   assert_no_hash_header "$label"
+  assert_no_www_authenticate "$label"
   sleep 1
   new="$(log_since "$mark")"
   if printf '%s\n' "$new" | grep -Fq "Unknown API key SHA256:"; then
@@ -166,6 +180,7 @@ for router in strict debug response both; do
   else
     assert_no_hash_header "$router unknown key"
   fi
+  assert_no_www_authenticate "$router unknown key"
   if [ "$want_log" = 1 ]; then
     wait_for_log "$mark" "$log_needle" \
       || fail "$router unknown key: debug log line '$log_needle' missing"
@@ -191,6 +206,7 @@ for router in strict debug response both; do
   status="$(fetch "$path" -H "X-API-Key: $VALID_KEY")"
   assert_status 200 "$status" "$router valid key"
   assert_no_hash_header "$router valid key"
+  assert_no_www_authenticate "$router valid key"
   grep -qi "^X-API-Key: $VALID_KEY" "$TMP/body" \
     || fail "$router valid key: X-API-Key header was not forwarded"
   sleep 1
@@ -203,8 +219,28 @@ for router in strict debug response both; do
   fi
   pass "$router valid key: forwarded without header or log"
 
-  # Malformed headers: always a generic 401, never a hash header or log line.
-  reject_clean "$path" "$router missing key"
+  # Missing header: generic 401, plus the WWW-Authenticate hint exactly when
+  # debugResponse is enabled. Never a hash header or a debug log line.
+  label="$router missing key"
+  mark="$(log_mark)"
+  status="$(fetch "$path")"
+  assert_status 401 "$status" "$label"
+  assert_body "Unauthorized" "$label"
+  assert_no_hash_header "$label"
+  if [ "$want_header" = 1 ]; then
+    assert_www_authenticate 'ApiKey header="X-API-Key"' "$label"
+  else
+    assert_no_www_authenticate "$label"
+  fi
+  sleep 1
+  new="$(log_since "$mark")"
+  if printf '%s\n' "$new" | grep -Fq "Unknown API key SHA256:"; then
+    fail "$label: unexpected debug log line: $new"
+  fi
+  pass "$label: challenge=$want_header"
+
+  # Other malformed headers: always a generic 401, never a hash header,
+  # WWW-Authenticate challenge, or log line.
   reject_clean "$path" "$router empty key" -H 'X-API-Key;'
   reject_clean "$path" "$router repeated valid header" \
     -H "X-API-Key: $VALID_KEY" -H "X-API-Key: $VALID_KEY"

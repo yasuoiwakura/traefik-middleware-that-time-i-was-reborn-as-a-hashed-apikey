@@ -306,6 +306,99 @@ func TestDebugResponseReturnsExpectedHash(t *testing.T) {
 	}
 }
 
+func TestDebugResponseMissingHeaderChallenge(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		debug         bool
+		debugResponse bool
+	}{
+		{name: "off/off", debug: false, debugResponse: false},
+		{name: "debug only", debug: true, debugResponse: false},
+		{name: "response only", debug: false, debugResponse: true},
+		{name: "both", debug: true, debugResponse: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mw := newMiddleware(t, &Config{
+				Keys:          []string{digest(keyOne)},
+				Debug:         tt.debug,
+				DebugResponse: tt.debugResponse,
+			}, nil)
+			buf := captureLog(t)
+
+			rec := doRequest(mw, headerName)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+			}
+			if body := rec.Body.String(); body != "Unauthorized\n" {
+				t.Fatalf("body = %q, want %q", body, "Unauthorized\n")
+			}
+			if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+			}
+			if tt.debugResponse {
+				want := `ApiKey header="X-API-Key"`
+				if got := rec.Header().Get(authenticateHeader); got != want {
+					t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, want)
+				}
+			} else if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+			}
+			if logs := buf.String(); logs != "" {
+				t.Fatalf("debug log = %q, want empty", logs)
+			}
+		})
+	}
+}
+
+func TestDebugResponseChallengeUsesConfiguredHeaderName(t *testing.T) {
+	tests := []struct {
+		name       string
+		headerName string
+		want       string
+	}{
+		{name: "default", headerName: "", want: `ApiKey header="X-API-Key"`},
+		{name: "custom", headerName: "X-Custom-Key", want: `ApiKey header="X-Custom-Key"`},
+		{name: "trimmed custom", headerName: "  x-custom-key  ", want: `ApiKey header="x-custom-key"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mw := newMiddleware(t, &Config{
+				HeaderName:    tt.headerName,
+				Keys:          []string{digest(keyOne)},
+				DebugResponse: true,
+			}, nil)
+
+			rec := doRequest(mw, headerName)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+			}
+			if got := rec.Header().Get(authenticateHeader); got != tt.want {
+				t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDebugResponseChallengeNotSentForEmptyHeader(t *testing.T) {
+	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}, DebugResponse: true}, nil)
+	buf := captureLog(t)
+
+	rec := doRequest(mw, headerName, "")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+	}
+	if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
+		t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("debug log = %q, want empty", buf.String())
+	}
+}
+
 func TestDebugResponseDisabledByDefault(t *testing.T) {
 	mw := newMiddleware(t, &Config{Keys: []string{digest(keyOne)}}, nil)
 	buf := captureLog(t)
@@ -362,6 +455,9 @@ func TestDebugCombinationMatrixUnknownKey(t *testing.T) {
 			} else if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
 				t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
 			}
+			if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+			}
 
 			logs := buf.String()
 			if tt.debug {
@@ -412,6 +508,9 @@ func TestDebugCombinationMatrixValidKey(t *testing.T) {
 			if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
 				t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
 			}
+			if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
+			}
 			if logs := buf.String(); logs != "" {
 				t.Fatalf("debug log = %q, want empty", logs)
 			}
@@ -450,10 +549,11 @@ func TestDebugResponseNotReturnedForValidKey(t *testing.T) {
 
 func TestDebugResponseNotReturnedForMalformedHeaders(t *testing.T) {
 	tests := []struct {
-		name   string
-		values []string
+		name          string
+		values        []string
+		wantChallenge bool
 	}{
-		{name: "missing", values: nil},
+		{name: "missing", values: nil, wantChallenge: true},
 		{name: "empty", values: []string{""}},
 		{name: "oversized", values: []string{strings.Repeat("a", maxKeyLength+1)}},
 		{name: "valid and invalid", values: []string{keyOne, keyTwo}},
@@ -471,6 +571,14 @@ func TestDebugResponseNotReturnedForMalformedHeaders(t *testing.T) {
 			}
 			if values := rec.Header().Values(responseHashHeader); len(values) != 0 {
 				t.Fatalf("response header %s = %q, want absent", responseHashHeader, values)
+			}
+			if tt.wantChallenge {
+				want := `ApiKey header="X-API-Key"`
+				if got := rec.Header().Get(authenticateHeader); got != want {
+					t.Fatalf("response header %s = %q, want %q", authenticateHeader, got, want)
+				}
+			} else if values := rec.Header().Values(authenticateHeader); len(values) != 0 {
+				t.Fatalf("response header %s = %q, want absent", authenticateHeader, values)
 			}
 			if buf.Len() != 0 {
 				t.Fatalf("debug log = %q, want empty", buf.String())

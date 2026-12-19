@@ -20,13 +20,19 @@
 #                    X-API-Key-SHA256: sha256:<64 lowercase hex>
 #                  The value uses the exact `keys` format with the `sha256:` prefix;
 #                  copy it into `keys` to authorize the client. The response body
-#                  stays the generic 401 "Unauthorized". Onboarding aid only; keep
-#                  false in production.
+#                  stays the generic 401 "Unauthorized". Additionally, when the
+#                  request does not send the header at all, the 401 names the
+#                  expected header:
+#                    WWW-Authenticate: ApiKey header="<headerName>"
+#                  e.g. header="X-API-Key"; a custom headerName is shown as
+#                  configured. Onboarding aid only; keep false in production.
 #
-# Both debug options are independent and only trigger for a single, non-empty,
-# non-oversized (<= 512 bytes) unknown key. They never trigger for valid keys,
-# missing/empty headers, repeated headers, or oversized headers, and never expose
-# the plaintext key or a configured hash.
+# Both debug options are independent. The unknown-key hash in the log and the
+# response header only triggers for a single, non-empty, non-oversized
+# (<= 512 bytes) unknown key, never for valid keys, missing/empty headers,
+# repeated headers, or oversized headers. With debugResponse: true, a missing
+# header gets only the WWW-Authenticate hint (no hash, no log). Neither option
+# exposes the plaintext key or a configured hash.
 http:
   middlewares:
     hashed-apikey-auth:
@@ -34,7 +40,7 @@ http:
         hashedapikey:
           headerName: X-API-Key   # Default; must be a valid HTTP header name.
           debug: false            # true: log the hash of an unknown key.
-          debugResponse: false    # true: return the hash in X-API-Key-SHA256.
+          debugResponse: false    # true: return the hash in X-API-Key-SHA256; missing header => WWW-Authenticate hint.
           keys:
             # Example hash only (plaintext: replace-me-with-your-own-key).
             # Replace it with the hash of your own key and add more entries as needed.

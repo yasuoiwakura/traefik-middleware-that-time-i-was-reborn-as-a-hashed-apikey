@@ -38,7 +38,12 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
    langen Key der Hash geloggt. Der Klartext-Key wird nie geloggt.
 6. Bei `debugResponse: true` wird nur im selben Fall zusätzlich der Response-
    Header `X-API-Key-SHA256` mit dem Wert `sha256:<64 Hex-Zeichen>` gesetzt.
-   Der Body bleibt der generische `401`-Fehler.
+   Der Body bleibt der generische `401`-Fehler. Fehlt der konfigurierte Header
+   vollständig, wird bei `debugResponse: true` stattdessen
+   `WWW-Authenticate: ApiKey header="<headerName>"` gesetzt (mit dem
+   konfigurierten Header-Namen, z. B. `X-API-Key`), ohne Hash-Header und ohne
+   Log. Bei leerem, mehrfachem, übergroßem oder unbekanntem Key wird dieser
+   Challenge-Header nicht gesetzt.
 
 ## 4. Konfiguration
 
@@ -47,7 +52,7 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
 | `headerName` | string | `X-API-Key` | Gültiger HTTP-Token; leer/Whitespace fällt auf Default zurück |
 | `keys` | []string | – | Pflicht, mindestens ein Eintrag; Format `sha256:<64 Hex-Zeichen>` |
 | `debug` | bool | `false` | Nur für Onboarding, nicht für Produktion |
-| `debugResponse` | bool | `false` | Hash unbekannter Keys im Header `X-API-Key-SHA256`; nur für Onboarding |
+| `debugResponse` | bool | `false` | Hash unbekannter Keys im Header `X-API-Key-SHA256`; bei fehlendem Header `WWW-Authenticate: ApiKey header="<headerName>"`; nur für Onboarding |
 
 - Präfix muss exakt kleingeschrieben `sha256:` sein.
 - Hex-Zeichen dürfen groß oder klein sein.
@@ -58,9 +63,11 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
 
 - Keine Klartext-Keys in Konfiguration, Logs, Fehlermeldungen oder Responses.
 - Alle Ablehnungen liefern denselben generischen `401`-Body. Nur bei
-  `debugResponse: true` und unbekanntem Key wird zusätzlich der Hash-Header
+  `debugResponse: true` wird bei unbekanntem Key zusätzlich der Hash-Header
   gesetzt; er enthält den Hash des vom Client gesendeten Keys, nie einen
-  konfigurierten Hash oder Klartext-Key.
+  konfigurierten Hash oder Klartext-Key. Bei fehlendem Header und
+  `debugResponse: true` wird nur der konfigurierte Header-Name im
+  `WWW-Authenticate`-Challenge genannt.
 - SHA-256 dient nur als Verifier für zufällige, hoch-entropische Keys.
 - TLS, Rate-Limiting, Key-Rotation und Replay-Schutz liegen außerhalb der
   Middleware (siehe `README.md`).
@@ -74,7 +81,8 @@ Externe Go-Abhängigkeiten sind nicht erlaubt (`go.mod` bleibt dependency-frei).
 - Der Docker-Compose-Smoke-Test (`compose.test.yml`, `test/`) muss bei
   Plugin-/Konfigurationsänderungen mitgepflegt werden und alle vier
   Kombinationen von `debug`/`debugResponse` inklusive Header- und
-  Log-Präsenz/-Abwesenheit sowie Klartext-Leak-Freiheit prüfen.
+  Log-Präsenz/-Abwesenheit, `WWW-Authenticate`-Challenge bei fehlendem Header
+  sowie Klartext-Leak-Freiheit prüfen.
 - Verhalten nur zusammen mit passenden Tests ändern.
 - Dokumentation (`README.md`) bei Verhaltens- oder Konfigurationsänderungen
   aktualisieren.

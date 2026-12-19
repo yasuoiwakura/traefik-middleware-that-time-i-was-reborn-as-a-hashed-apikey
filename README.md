@@ -62,7 +62,7 @@ experimental:
   plugins:
     hashedapikey:
       moduleName: github.com/yasuoiwakura/traefik-middleware-that-time-i-was-reborn-as-a-hashed-apikey
-      version: v0.1.3
+      version: v0.1.4
 ```
 
 Pin a release tag. Traefik downloads and builds the plugin on startup.
@@ -155,7 +155,7 @@ spec:
 | `headerName` | string | `X-API-Key` | no | Header that carries the API key. Header names are case-insensitive. |
 | `keys` | list of strings | — | yes | Accepted hashes in the form `sha256:<64 hex characters>`. At least one is required. |
 | `debug` | bool | `false` | no | Log the SHA-256 hash of an unknown key. The plaintext key is never logged. |
-| `debugResponse` | bool | `false` | no | Return the SHA-256 hash of an unknown key in the `X-API-Key-SHA256` response header, as `sha256:<64 hex characters>`. |
+| `debugResponse` | bool | `false` | no | On an unknown key, return its SHA-256 hash in `X-API-Key-SHA256` as `sha256:<64 hex characters>`. On a missing key header, return `WWW-Authenticate: ApiKey header="<headerName>"`. |
 
 The hash prefix is lowercase `sha256:`. The 64 hex characters may be lowercase or uppercase. Plaintext keys, other prefixes, truncated hashes, and malformed hex fail at startup. Keys are case-sensitive exact strings; `Key` and `key` are different keys.
 
@@ -194,6 +194,14 @@ X-API-Key-SHA256: sha256:ba4cdb383331d73c4ec7326630e65476f7a964591d84a12b464a408
 ```
 
 The value is exactly the form accepted in `keys`. The body stays `Unauthorized`.
+
+When `debugResponse: true` and the request does not send the key header at all, the `401` names the expected header:
+
+```http
+WWW-Authenticate: ApiKey header="X-API-Key"
+```
+
+For a custom `headerName`, the configured name appears in the challenge, e.g. `WWW-Authenticate: ApiKey header="X-Custom-Key"`. The challenge is not sent for empty, repeated, oversized, or unknown keys, and never when `debugResponse` is `false`.
 
 ## Generating an API key
 
@@ -312,7 +320,7 @@ Two independent options help onboard a new client without ever seeing the plaint
 | Option | On an unknown key |
 | :--- | :--- |
 | `debug: true` | Logs `WARN Unknown API key SHA256: <hex>` on the server. |
-| `debugResponse: true` | Sets the response header `X-API-Key-SHA256: sha256:<hex>`. |
+| `debugResponse: true` | Sets `X-API-Key-SHA256: sha256:<hex>` on the response; if the key header is missing, sets `WWW-Authenticate: ApiKey header="<headerName>"`. |
 
 Enable either, both, or neither:
 
@@ -347,7 +355,17 @@ WARN Unknown API key SHA256: ba4cdb383331d73c4ec7326630e65476f7a964591d84a12b464
 
 Copy the value of `X-API-Key-SHA256` (or the hash from the log) into `keys`, deploy, and the client is authorized. The header value is exactly what `keys` expects, including the `sha256:` prefix. Clients that do not know the header can ignore it.
 
-Both options apply **only** to an unknown, non-empty, non-oversized key in a single header. They never fire for valid keys, missing headers, empty headers, repeated headers, or oversized headers. They never expose the plaintext key or any configured hash. Disable them in production: the hash of a caller's own key is not a secret to that caller, but it creates a correlation signal in logs and proxies.
+When `debugResponse` is enabled and the client sends no key header at all, the `401` response carries a hint instead of a hash:
+
+```http
+HTTP/1.1 401 Unauthorized
+Content-Type: text/plain; charset=utf-8
+WWW-Authenticate: ApiKey header="X-API-Key"
+
+Unauthorized
+```
+
+The hash in the log and response header applies **only** to an unknown, non-empty, non-oversized key in a single header. They never fire for valid keys, missing headers, empty headers, repeated headers, or oversized headers. The `WWW-Authenticate` challenge applies **only** to a completely missing key header when `debugResponse: true`; it is not sent for empty, repeated, oversized, or unknown keys. No debug option ever exposes the plaintext key or any configured hash. Disable both in production: the hash of a caller's own key is not a secret to that caller, but it creates a correlation signal in logs and proxies.
 
 ## Security model and limitations
 
@@ -374,7 +392,7 @@ This middleware is intentionally small. Understand what it does and does not pro
 - **The hash list is visible to anyone who can read the configuration.** Treat the repository and the Traefik configuration as sensitive. A hash does not reveal a high-entropy key, but it does reveal that a key exists.
 - **Git history is forever.** If a plaintext key was ever committed, rotate it; deleting it from the current file does not remove it from history. Hashes in history are harmless for high-entropy keys, but the key itself is not.
 - **Debug mode is for onboarding.** `debug` intentionally logs and `debugResponse` intentionally returns the hash of unknown keys. Turn both off when you are done.
-- **Debug responses change the uniform 401.** With `debugResponse: true`, an unknown key gets its own SHA-256 hash in the `X-API-Key-SHA256` header. That hash is computable by the caller anyway, but proxies, caches, or access logs may record the header. It also makes an unknown-key rejection distinguishable from a malformed-header rejection.
+- **Debug responses change the uniform 401.** With `debugResponse: true`, an unknown key gets its own SHA-256 hash in the `X-API-Key-SHA256` header, and a request without the key header gets a `WWW-Authenticate` challenge naming the configured header. That hash is computable by the caller anyway, but proxies, caches, or access logs may record the headers. It also makes an unknown-key rejection distinguishable from a malformed-header rejection.
 
 If you need user accounts, scopes, short-lived tokens, or a central authorization service, this is the wrong tool. That is the point.
 
@@ -388,7 +406,7 @@ gofmt -l .
 
 The plugin has no external Go dependencies.
 
-The test suite covers valid and invalid keys, missing and empty headers, multiple configured keys, unknown keys, malformed hashes, wrong prefixes, oversized headers, repeated headers, custom header names, uppercase hex, and debug logging and debug response headers on and off.
+The test suite covers valid and invalid keys, missing and empty headers, multiple configured keys, unknown keys, malformed hashes, wrong prefixes, oversized headers, repeated headers, custom header names, uppercase hex, and debug logging, response hash headers, and the missing-header `WWW-Authenticate` challenge on and off.
 
 ### Docker Compose integration test
 
@@ -410,7 +428,7 @@ docker compose -f compose.test.yml down
 | `/response` | off | on |
 | `/both` | on | on |
 
-For every router it checks an unknown key (exact `X-API-Key-SHA256` header and log line present exactly when the matching option is enabled), a valid key (200, header forwarded, no hash header, no log), and malformed headers (missing, empty, repeated, oversized: generic 401, no hash header, no log). It also checks that the Traefik log never contains plaintext keys or the valid key's hash. The public test key `test-key` (`sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef`) is defined in `test/traefik/dynamic.yml`; do not use it anywhere else.
+For every router it checks an unknown key (exact `X-API-Key-SHA256` header and log line present exactly when the matching option is enabled), a valid key (200, header forwarded, no hash header, no log), and malformed headers (missing, empty, repeated, oversized: generic 401, no hash header, no log). On the `debugResponse` routers, a missing key additionally returns the exact `WWW-Authenticate: ApiKey header="X-API-Key"` challenge; empty, repeated, and oversized headers never return it. It also checks that the Traefik log never contains plaintext keys or the valid key's hash. The public test key `test-key` (`sha256:62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef`) is defined in `test/traefik/dynamic.yml`; do not use it anywhere else.
 
 For manual testing, keep the stack running:
 
@@ -422,7 +440,7 @@ docker compose -f compose.test.yml exec traefik cat /logs/traefik.log
 docker compose -f compose.test.yml down
 ```
 
-An unknown key on `/debug` returns `401`, sets no hash header (because `debugResponse` is off there), and logs `WARN Unknown API key SHA256: 5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806` (visible via the shared `/logs` volume, the Traefik log file). The same key on `/both` additionally returns `X-API-Key-SHA256: sha256:5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806`.
+An unknown key on `/debug` returns `401`, sets no hash header (because `debugResponse` is off there), and logs `WARN Unknown API key SHA256: 5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806` (visible via the shared `/logs` volume, the Traefik log file). The same key on `/both` additionally returns `X-API-Key-SHA256: sha256:5e179de47cd13ded21b125506a6b3a92922a9dcec651c7454f2e4c7012c98806`. A request without the header to `/response` or `/both` returns `WWW-Authenticate: ApiKey header="X-API-Key"`.
 
 ## Attribution
 
